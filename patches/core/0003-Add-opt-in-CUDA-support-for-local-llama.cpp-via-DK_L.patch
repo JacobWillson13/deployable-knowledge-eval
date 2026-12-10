@@ -1,0 +1,60 @@
+From b271ec867eccaca9d74cab4364482a7e0292b3c9 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:00:49 -0500
+Subject: [PATCH 3/9] Add opt-in CUDA support for local llama.cpp via
+ DK_LLAMA_GPU
+
+---
+ README.md                                    |  4 ++++
+ src/lib/server/providers/llamacpp/runtime.ts | 20 +++++++++++++++++---
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index d3ed630..a71856c 100644
+--- a/README.md
++++ b/README.md
+@@ -79,6 +79,10 @@ and the embedding model, then offers a local chat model. Skipped components down
+ time they are needed.
+ More chat models can be downloaded later from settings.
+ 
++On hosts with a local CUDA build of `node-llama-cpp`, set `DK_LLAMA_GPU=auto` to opt in to CUDA
++acceleration for local chat and embedding models (by default, `auto` excludes CUDA to match the
++packaged installers).
++
+ ### Desktop app
+ 
+ ```bash
+diff --git a/src/lib/server/providers/llamacpp/runtime.ts b/src/lib/server/providers/llamacpp/runtime.ts
+index c28acf3..7315384 100644
+--- a/src/lib/server/providers/llamacpp/runtime.ts
++++ b/src/lib/server/providers/llamacpp/runtime.ts
+@@ -17,9 +17,23 @@ import { createLogger } from '#lib/server/logging';
+ 
+ export type SupportedGpuType = Exclude<LlamaGpuMode, 'auto' | 'cpu'>;
+ 
+-// The installers leave out the CUDA binaries (see electron-builder.yml), so development skips
+-// CUDA too and behaves like the shipped app.
+-export const AUTO_GPU: LlamaOptions['gpu'] = { type: 'auto', exclude: ['cuda'] };
++const DEFAULT_AUTO_GPU: LlamaOptions['gpu'] = { type: 'auto', exclude: ['cuda'] };
++
++/**
++ * Resolves the `auto` GPU backend policy for local llama.cpp chat and embeddings.
++ *
++ * The packaged installers omit CUDA binaries (see electron-builder.yml), so the default keeps
++ * upstream `{ type: 'auto', exclude: ['cuda'] }`. Set `DK_LLAMA_GPU=auto` (or `cuda`) on hosts
++ * with a local CUDA build of `node-llama-cpp` to opt in to CUDA acceleration.
++ */
++function resolveAutoGpu(): LlamaOptions['gpu'] {
++	const mode = process.env.DK_LLAMA_GPU?.trim().toLowerCase();
++	if (mode === 'auto') return 'auto';
++	if (mode === 'cuda') return 'cuda';
++	return DEFAULT_AUTO_GPU;
++}
++
++export const AUTO_GPU: LlamaOptions['gpu'] = resolveAutoGpu();
+ 
+ const MODELS_DIR = resolve(process.cwd(), 'models');
+ const log = createLogger('models');
+-- 
+2.43.0
+

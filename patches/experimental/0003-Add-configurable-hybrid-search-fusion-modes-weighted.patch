@@ -1,0 +1,283 @@
+From 63ea68ad030a6167ee54f4619680efbe27f81fa2 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:11:04 -0500
+Subject: [PATCH 3/4] Add configurable hybrid search fusion modes, weighted
+ RRF, and cross-encoder alias
+
+---
+ .../rag/search/cross-encoders/registry.ts     |   7 +-
+ src/lib/server/rag/search/hybrid-search.ts    | 167 +++++++++++++++++-
+ src/lib/server/utils/transformers-env.ts      |   5 +-
+ 3 files changed, 170 insertions(+), 9 deletions(-)
+
+diff --git a/src/lib/server/rag/search/cross-encoders/registry.ts b/src/lib/server/rag/search/cross-encoders/registry.ts
+index 68351b8..0cdc863 100644
+--- a/src/lib/server/rag/search/cross-encoders/registry.ts
++++ b/src/lib/server/rag/search/cross-encoders/registry.ts
+@@ -10,8 +10,13 @@ export function listBuiltInCrossEncoders(): CrossEncoder[] {
+ 	return [...builtInCrossEncoders];
+ }
+ 
++const CROSS_ENCODER_ALIASES: Record<string, string> = {
++	'ms-marco': 'ms-marco-minilm-l6-v2'
++};
++
+ export function findCrossEncoder(id: string): CrossEncoder | null {
+-	return builtInCrossEncoders.find((crossEncoder) => crossEncoder.id === id) ?? null;
++	const resolved = CROSS_ENCODER_ALIASES[id] ?? id;
++	return builtInCrossEncoders.find((crossEncoder) => crossEncoder.id === resolved) ?? null;
+ }
+ 
+ export function getActiveCrossEncoder(): CrossEncoder {
+diff --git a/src/lib/server/rag/search/hybrid-search.ts b/src/lib/server/rag/search/hybrid-search.ts
+index b9972bd..cb8feaa 100644
+--- a/src/lib/server/rag/search/hybrid-search.ts
++++ b/src/lib/server/rag/search/hybrid-search.ts
+@@ -1,3 +1,4 @@
++import { createLogger } from '#lib/server/logging';
+ import { searchSemantic } from './semantic-search';
+ import { searchBm25 } from './bm25-search';
+ import { rerankCandidates } from './cross-rerank';
+@@ -8,6 +9,8 @@ import {
+ 	type SearchResult
+ } from './search-shared';
+ 
++const log = createLogger('search');
++
+ type SearchMethodResults = {
+ 	query: string;
+ 	semantic: SearchMatchBase[];
+@@ -15,12 +18,107 @@ type SearchMethodResults = {
+ 	hybrid: SearchMatchBase[];
+ };
+ 
++type HybridFusionMode = 'rerank' | 'rrf' | 'rrf_rerank' | 'semantic';
++
++/** Standard Reciprocal Rank Fusion smoothing constant (Cormack et al., 2009). */
++const RRF_K = 60;
++/** Default pool depth passed to the cross-encoder in `rrf_rerank` mode. */
++const RRF_RERANK_TOP_N = 100;
++/** Upper bound on per-retriever candidate fan-out. */
++const MAX_CANDIDATE_TOP_K = 500;
++
+ function withoutScore(match: ScoredSearchMatch): SearchMatchBase {
+ 	const { score: _score, ...chunk } = match;
+ 	return chunk;
+ }
+ 
+-async function collectMethodResults(options: SearchOptionsBase): Promise<{
++/**
++ * Optional candidate floor (`DK_HYBRID_MIN_CANDIDATES`, integer 1..500) applied to
++ * semantic and BM25 candidate retrieval before fusion/reranking.
++ */
++function parseMinCandidates(): number {
++	const raw = process.env.DK_HYBRID_MIN_CANDIDATES?.trim();
++	if (!raw) return 0;
++	if (!/^\d+$/.test(raw)) {
++		log.warn('Ignoring invalid DK_HYBRID_MIN_CANDIDATES; using default', { value: raw });
++		return 0;
++	}
++	const parsed = Number.parseInt(raw, 10);
++	if (!Number.isSafeInteger(parsed) || parsed < 1) {
++		log.warn('Ignoring non-positive DK_HYBRID_MIN_CANDIDATES; using default', { value: raw });
++		return 0;
++	}
++	return Math.min(MAX_CANDIDATE_TOP_K, parsed);
++}
++
++/**
++ * Fusion strategy configured via `DK_HYBRID_FUSION`:
++ * - `rerank` (default): upstream union + cross-encoder reranking
++ * - `rrf`: weighted Reciprocal Rank Fusion without cross-encoder reranking
++ * - `rrf_rerank`: RRF pre-filtering followed by cross-encoder reranking
++ * - `semantic`: semantic-only ablation for hybrid search calls
++ */
++function parseFusionMode(): HybridFusionMode {
++	const raw = process.env.DK_HYBRID_FUSION?.trim().toLowerCase();
++	if (!raw) return 'rerank';
++	if (raw === 'rrf' || raw === 'rrf_rerank' || raw === 'rerank' || raw === 'semantic') {
++		return raw;
++	}
++	log.warn('Ignoring unknown DK_HYBRID_FUSION; falling back to rerank', { value: raw });
++	return 'rerank';
++}
++
++/**
++ * Semantic rank weight for RRF (`DK_HYBRID_RRF_SEMANTIC_WEIGHT`, positive finite number,
++ * default `1`). BM25 weight is fixed at `1`.
++ */
++function parseRrfSemanticWeight(): number {
++	const raw = process.env.DK_HYBRID_RRF_SEMANTIC_WEIGHT?.trim();
++	if (!raw) return 1;
++	if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) {
++		log.warn('Ignoring invalid DK_HYBRID_RRF_SEMANTIC_WEIGHT; using 1', { value: raw });
++		return 1;
++	}
++	const parsed = Number.parseFloat(raw);
++	if (!Number.isFinite(parsed) || parsed <= 0) {
++		log.warn('Ignoring non-positive DK_HYBRID_RRF_SEMANTIC_WEIGHT; using 1', { value: raw });
++		return 1;
++	}
++	return parsed;
++}
++
++function fuseRrf(
++	semantic: readonly SearchMatchBase[],
++	bm25: readonly SearchMatchBase[],
++	semanticWeight = 1
++): ScoredSearchMatch[] {
++	const scores = new Map<string, { match: SearchMatchBase; score: number; order: number }>();
++	let nextOrder = 0;
++
++	const addList = (list: readonly SearchMatchBase[], weight: number) => {
++		list.forEach((match, index) => {
++			const contribution = weight / (RRF_K + index + 1);
++			const existing = scores.get(match.chunkId);
++			if (existing) {
++				existing.score += contribution;
++			} else {
++				scores.set(match.chunkId, { match, score: contribution, order: nextOrder++ });
++			}
++		});
++	};
++
++	addList(semantic, semanticWeight);
++	addList(bm25, 1);
++
++	return [...scores.values()]
++		.sort((left, right) => right.score - left.score || left.order - right.order)
++		.map(({ match, score }) => ({ ...match, score }));
++}
++
++async function collectMethodResults(
++	options: SearchOptionsBase,
++	includeAllMethods: boolean
++): Promise<{
+ 	query: string;
+ 	semantic: SearchMatchBase[];
+ 	bm25: SearchMatchBase[];
+@@ -33,10 +131,34 @@ async function collectMethodResults(options: SearchOptionsBase): Promise<{
+ 		return { query, semantic: [], bm25: [], hybridScored: [] };
+ 	}
+ 
++	const fusionMode = parseFusionMode();
++	const minCandidates = parseMinCandidates();
++	const baseCandidateTopK = Math.min(MAX_CANDIDATE_TOP_K, Math.max(topK * 2, minCandidates));
++	const rerankPoolLimit = Math.max(RRF_RERANK_TOP_N, topK);
++	const candidateTopK =
++		fusionMode === 'rrf_rerank'
++			? Math.min(MAX_CANDIDATE_TOP_K, Math.max(baseCandidateTopK, rerankPoolLimit))
++			: baseCandidateTopK;
++
++	if (fusionMode === 'semantic' && !includeAllMethods) {
++		const semanticSearch = await searchSemantic({
++			...options,
++			query,
++			topK: Math.max(topK, minCandidates)
++		});
++		const hybridScored = semanticSearch.results.slice(0, topK);
++		return {
++			query,
++			semantic: hybridScored.map(withoutScore),
++			bm25: [],
++			hybridScored
++		};
++	}
++
+ 	const sharedOptions = {
+ 		...options,
+ 		query,
+-		topK: topK * 2
++		topK: candidateTopK
+ 	};
+ 	const [semanticSearch, bm25Search] = await Promise.all([
+ 		searchSemantic(sharedOptions),
+@@ -44,17 +166,48 @@ async function collectMethodResults(options: SearchOptionsBase): Promise<{
+ 	]);
+ 	const semantic = semanticSearch.results.map(withoutScore);
+ 	const bm25 = bm25Search.results.map(withoutScore);
++
++	if (fusionMode === 'semantic') {
++		return {
++			query,
++			semantic: semantic.slice(0, topK),
++			bm25: bm25.slice(0, topK),
++			hybridScored: semanticSearch.results.slice(0, topK)
++		};
++	}
++
++	const rrfSemanticWeight = parseRrfSemanticWeight();
++
++	if (fusionMode === 'rrf') {
++		return {
++			query,
++			semantic: semantic.slice(0, topK),
++			bm25: bm25.slice(0, topK),
++			hybridScored: fuseRrf(semantic, bm25, rrfSemanticWeight).slice(0, topK)
++		};
++	}
++
+ 	const byChunkId = new Map<string, SearchMatchBase>();
++	let rerankPool: SearchMatchBase[];
+ 
+-	for (const match of [...semantic, ...bm25]) {
+-		if (!byChunkId.has(match.chunkId)) {
++	if (fusionMode === 'rrf_rerank') {
++		const rrfTop = fuseRrf(semantic, bm25, rrfSemanticWeight).slice(0, rerankPoolLimit);
++		rerankPool = rrfTop.map(withoutScore);
++		for (const match of rerankPool) {
+ 			byChunkId.set(match.chunkId, match);
+ 		}
++	} else {
++		for (const match of [...semantic, ...bm25]) {
++			if (!byChunkId.has(match.chunkId)) {
++				byChunkId.set(match.chunkId, match);
++			}
++		}
++		rerankPool = [...byChunkId.values()];
+ 	}
+ 
+ 	const rankedCandidates = await rerankCandidates(
+ 		query,
+-		[...byChunkId.values()].map((match) => ({
++		rerankPool.map((match) => ({
+ 			chunkId: match.chunkId,
+ 			content: match.content
+ 		}))
+@@ -76,7 +229,7 @@ async function collectMethodResults(options: SearchOptionsBase): Promise<{
+ }
+ 
+ export async function searchAllMethods(options: SearchOptionsBase): Promise<SearchMethodResults> {
+-	const search = await collectMethodResults(options);
++	const search = await collectMethodResults(options, true);
+ 	return {
+ 		query: search.query,
+ 		semantic: search.semantic,
+@@ -88,7 +241,7 @@ export async function searchAllMethods(options: SearchOptionsBase): Promise<Sear
+ export async function searchHybrid(
+ 	options: SearchOptionsBase
+ ): Promise<SearchResult<ScoredSearchMatch>> {
+-	const search = await collectMethodResults(options);
++	const search = await collectMethodResults(options, false);
+ 	return {
+ 		query: search.query,
+ 		results: search.hybridScored
+diff --git a/src/lib/server/utils/transformers-env.ts b/src/lib/server/utils/transformers-env.ts
+index 33e89db..84436f5 100644
+--- a/src/lib/server/utils/transformers-env.ts
++++ b/src/lib/server/utils/transformers-env.ts
+@@ -2,7 +2,10 @@ import { existsSync } from 'node:fs';
+ import { join, resolve } from 'node:path';
+ import { env } from '@huggingface/transformers';
+ 
+-const TRANSFORMERS_CACHE_DIR = resolve(process.cwd(), '.cache', 'transformersjs');
++/** Optional Transformers.js cache directory override (`DK_TRANSFORMERS_CACHE_DIR`). */
++const TRANSFORMERS_CACHE_DIR =
++	process.env.DK_TRANSFORMERS_CACHE_DIR?.trim() ||
++	resolve(process.cwd(), '.cache', 'transformersjs');
+ 
+ env.allowRemoteModels = true;
+ env.cacheDir = TRANSFORMERS_CACHE_DIR;
+-- 
+2.43.0
+

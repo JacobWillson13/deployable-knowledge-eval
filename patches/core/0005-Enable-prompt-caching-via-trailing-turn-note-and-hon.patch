@@ -1,0 +1,224 @@
+From 4a73d8670f4907a9f53fdc03f7f60760a2558d5f Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:04:03 -0500
+Subject: [PATCH 5/9] Enable prompt caching via trailing turn note and honor
+ disableToolCalls across providers
+
+---
+ src/lib/server/agent/runner.ts                | 47 ++++++++++++++-----
+ src/lib/server/providers/anthropic.ts         | 14 ++++--
+ src/lib/server/providers/chat-completions.ts  | 21 +++++++--
+ src/lib/server/providers/llamacpp/llamacpp.ts | 13 +++--
+ 4 files changed, 70 insertions(+), 25 deletions(-)
+
+diff --git a/src/lib/server/agent/runner.ts b/src/lib/server/agent/runner.ts
+index 623b4da..69c8d3c 100644
+--- a/src/lib/server/agent/runner.ts
++++ b/src/lib/server/agent/runner.ts
+@@ -16,6 +16,7 @@ import {
+ 	DEFAULT_ASSISTANT_CONFIG,
+ 	ESTIMATED_CHARACTERS_PER_TOKEN
+ } from '#lib/constants';
++import { createLogger } from '../logging';
+ import { readObject } from '../utils/values';
+ import { createGoalNudger, unfinishedGoals } from '../tools/goals';
+ import {
+@@ -29,6 +30,8 @@ import {
+ 	logToolExecutionStart
+ } from './dev-log';
+ 
++const agentLog = createLogger('chat');
++
+ type ProgressCallback = (event: AgentProgressEvent) => void;
+ 
+ export type AgentRunResult = {
+@@ -89,15 +92,31 @@ export async function runAgent({
+ 		chatOptions.signal?.throwIfAborted();
+ 		const forceFinalAnswer = emptyTurns >= EMPTY_TURN_PROMPTS.length;
+ 		const toolsAvailable = !forceFinalAnswer && toolTurns < maxTurns && definitions.length > 0;
+-		const options = { ...chatOptions, tools: toolsAvailable ? definitions : undefined };
+-		// Tell the model its tool-turn allocation so it plans work that fits the
+-		// budget instead of promising follow-up turns it will never get.
++		const options = {
++			...chatOptions,
++			tools: definitions.length > 0 ? definitions : undefined,
++			disableToolCalls: !toolsAvailable && definitions.length > 0
++		};
++		// Tell the model its tool-turn allocation via a trailing user note so the
++		// system prompt and tool-definition prefix stay byte-identical for caching.
+ 		const budgetNote =
+ 			definitions.length && Number.isFinite(maxTurns)
+ 				? turnBudgetNote(toolTurns, maxTurns, toolsAvailable)
+ 				: '';
+-		compactTranscript(transcript, budgetChars - budgetNote.length, compactExemptTools);
+-		const turnMessages = budgetNote ? withSystemNote(transcript, budgetNote) : transcript;
++		const compactedCount = compactTranscript(
++			transcript,
++			budgetChars - budgetNote.length,
++			compactExemptTools
++		);
++		if (compactedCount > 0) {
++			agentLog.info('Compacted agent transcript', {
++				compactedCount,
++				budgetChars: budgetChars - budgetNote.length,
++				contextWindowTokens: provider.contextWindowTokens,
++				modelTurn: modelTurns + 1
++			});
++		}
++		const turnMessages = budgetNote ? withTrailingUserNote(transcript, budgetNote) : transcript;
+ 
+ 		modelTurns += 1;
+ 		const reasoningId = `reasoning-${modelTurns}`;
+@@ -289,10 +308,11 @@ async function streamTurn(
+ 	};
+ }
+ 
+-function withSystemNote(messages: ProviderChatMessage[], note: string): ProviderChatMessage[] {
+-	const [first, ...rest] = messages;
+-	if (first?.role !== 'system') return [{ role: 'system', content: note }, ...messages];
+-	return [{ ...first, content: [first.content, note].filter(Boolean).join('\n\n') }, ...rest];
++function withTrailingUserNote(
++	messages: ProviderChatMessage[],
++	note: string
++): ProviderChatMessage[] {
++	return [...messages, { role: 'user', content: note }];
+ }
+ 
+ function turnBudgetNote(used: number, max: number, toolsAvailable: boolean): string {
+@@ -337,15 +357,16 @@ function compactTranscript(
+ 	transcript: ProviderChatMessage[],
+ 	budgetChars: number,
+ 	exemptTools: ReadonlySet<string>
+-): void {
++): number {
+ 	let excess = transcript.reduce((sum, message) => sum + messageChars(message), 0) - budgetChars;
+-	if (excess <= 0) return;
++	if (excess <= 0) return 0;
+ 
++	let compactedCount = 0;
+ 	const toolIndexes = transcript.flatMap((message, index) =>
+ 		message.role === 'tool' && !exemptTools.has(message.name ?? '') ? [index] : []
+ 	);
+ 	for (const index of toolIndexes.slice(0, -KEEP_RECENT_TOOL_RESULTS)) {
+-		if (excess <= 0) return;
++		if (excess <= 0) return compactedCount;
+ 		const content = transcript[index].content ?? '';
+ 		if (content.length <= COMPACT_SKIP_UNDER_CHARS) continue;
+ 		const query = readObject(parseJson(content)).query;
+@@ -356,7 +377,9 @@ function compactTranscript(
+ 		});
+ 		transcript[index] = { ...transcript[index], content: compacted };
+ 		excess -= content.length - compacted.length;
++		compactedCount += 1;
+ 	}
++	return compactedCount;
+ }
+ 
+ function parseJson(value: string): unknown {
+diff --git a/src/lib/server/providers/anthropic.ts b/src/lib/server/providers/anthropic.ts
+index 8c9c46b..8968644 100644
+--- a/src/lib/server/providers/anthropic.ts
++++ b/src/lib/server/providers/anthropic.ts
+@@ -87,11 +87,15 @@ export class Anthropic extends Provider {
+ 				output_config: effort ? { effort } : undefined,
+ 				system: system || undefined,
+ 				messages: toTurns(messages),
+-				tools: options.tools?.map(({ function: tool }) => ({
+-					name: tool.name,
+-					description: tool.description,
+-					input_schema: tool.parameters
+-				})),
++				tools: options.tools?.length
++					? options.tools.map(({ function: tool }) => ({
++							name: tool.name,
++							description: tool.description,
++							input_schema: tool.parameters
++						}))
++					: undefined,
++				tool_choice:
++					options.tools?.length && options.disableToolCalls ? { type: 'none' } : undefined,
+ 				stream: true
+ 			})
+ 		});
+diff --git a/src/lib/server/providers/chat-completions.ts b/src/lib/server/providers/chat-completions.ts
+index bd096ec..72d808b 100644
+--- a/src/lib/server/providers/chat-completions.ts
++++ b/src/lib/server/providers/chat-completions.ts
+@@ -57,6 +57,7 @@ export class ChatCompletions extends Provider {
+ 		options: ProviderChatOptions,
+ 		onProgress: (progress: ProviderProgress) => void
+ 	): Promise<ProviderReply> {
++		const tools = options.tools?.length && !options.disableToolCalls ? options.tools : undefined;
+ 		const response = await send(`${this.#url}/chat/completions`, {
+ 			method: 'POST',
+ 			headers: this.#headers,
+@@ -64,9 +65,9 @@ export class ChatCompletions extends Provider {
+ 			body: JSON.stringify({
+ 				model,
+ 				reasoning_effort: requestedEffort(options),
+-				messages,
+-				tools: options.tools,
+-				parallel_tool_calls: options.tools ? true : undefined,
++				messages: mergeAdjacentUserMessages(messages),
++				tools,
++				parallel_tool_calls: tools ? true : undefined,
+ 				temperature: options.temperature,
+ 				max_tokens: options.maxTokens,
+ 				stream: true,
+@@ -104,6 +105,20 @@ export class ChatCompletions extends Provider {
+ 	}
+ }
+ 
++function mergeAdjacentUserMessages(messages: ProviderChatMessage[]): ProviderChatMessage[] {
++	const merged: ProviderChatMessage[] = [];
++	for (const message of messages) {
++		const prev = merged.at(-1);
++		if (message.role === 'user' && prev?.role === 'user') {
++			const combined = [prev.content, message.content].filter(Boolean).join('\n\n');
++			merged[merged.length - 1] = { ...prev, content: combined };
++		} else {
++			merged.push(message);
++		}
++	}
++	return merged;
++}
++
+ function applyDelta(delta: ChunkDelta, collector: Collector): void {
+ 	if (delta.reasoning_content) collector.thinking(delta.reasoning_content);
+ 	if (delta.reasoning) collector.thinking(delta.reasoning);
+diff --git a/src/lib/server/providers/llamacpp/llamacpp.ts b/src/lib/server/providers/llamacpp/llamacpp.ts
+index e01a5b3..87b89cf 100644
+--- a/src/lib/server/providers/llamacpp/llamacpp.ts
++++ b/src/lib/server/providers/llamacpp/llamacpp.ts
+@@ -215,20 +215,23 @@ function toChatHistory(
+ 		}
+ 	});
+ 
+-	if (!gemma4) return items;
+-
+-	// Consolidate consecutive assistant tool-call steps into one Gemma 4 model turn so
+-	// the embedded GGUF template emits `<tool_response|><|channel>thought\n` continuations.
++	// Merge consecutive user turns (e.g. a trailing turn-budget note after the user prompt)
++	// so strict alternating GGUF chat templates remain valid, and consolidate consecutive
++	// Gemma 4 assistant tool-call steps into one model turn.
+ 	const merged: ChatHistoryItem[] = [];
+ 	for (const item of items) {
+ 		const prev = merged.at(-1);
+-		if (item.type === 'model' && prev?.type === 'model') {
++		if (item.type === 'user' && prev?.type === 'user') {
++			prev.text = [prev.text, item.text].filter(Boolean).join('\n\n');
++		} else if (gemma4 && item.type === 'model' && prev?.type === 'model') {
+ 			prev.response.push(...item.response);
+ 		} else {
+ 			merged.push(item);
+ 		}
+ 	}
+ 
++	if (!gemma4) return merged;
++
+ 	const last = merged.at(-1);
+ 	if (
+ 		!hasTools &&
+-- 
+2.43.0
+

@@ -1,0 +1,297 @@
+From 361adb4e9bd5d79bd479a4be82fdd7d1f854bcd8 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:05:49 -0500
+Subject: [PATCH 7/9] Sanitize generated chat titles and filter known model
+ control tokens in streaming output
+
+---
+ src/lib/server/chat/generate-chat-title.ts    |   3 +-
+ src/lib/server/chat/sanitize.ts               | 221 ++++++++++++++++++
+ src/lib/server/providers/llamacpp/llamacpp.ts |   7 +-
+ 3 files changed, 229 insertions(+), 2 deletions(-)
+ create mode 100644 src/lib/server/chat/sanitize.ts
+
+diff --git a/src/lib/server/chat/generate-chat-title.ts b/src/lib/server/chat/generate-chat-title.ts
+index 48f694a..7a52321 100644
+--- a/src/lib/server/chat/generate-chat-title.ts
++++ b/src/lib/server/chat/generate-chat-title.ts
+@@ -5,6 +5,7 @@ import {
+ 	type Provider,
+ 	type ProviderChatOptions
+ } from '#lib/server/providers/provider';
++import { sanitizeChatTitle } from './sanitize';
+ 
+ // A title is a handful of tokens, but it runs as a second generation and holds
+ // the single local-model lock while it does. Inheriting the conversation's
+@@ -41,5 +42,5 @@ export async function generateChatTitle(
+ 		usage: reply.usage
+ 	});
+ 
+-	return reply.content?.trim().split('\n')[0] || NEW_CHAT_TITLE;
++	return sanitizeChatTitle(reply.content, userMessage, NEW_CHAT_TITLE);
+ }
+diff --git a/src/lib/server/chat/sanitize.ts b/src/lib/server/chat/sanitize.ts
+new file mode 100644
+index 0000000..29c03cd
+--- /dev/null
++++ b/src/lib/server/chat/sanitize.ts
+@@ -0,0 +1,221 @@
++const BLOCK_OPENERS: ReadonlyArray<{ open: string; close: string }> = [
++	{ open: '<|channel>thought', close: '<channel|>' },
++	{ open: '<think>', close: '</think>' }
++];
++
++const KNOWN_CONTROL_TOKENS: readonly string[] = [
++	'<|channel>',
++	'<channel|>',
++	'<|turn>',
++	'<turn|>',
++	'<|return|>',
++	'<|tool_call>',
++	'<tool_call|>',
++	'<|tool_response>',
++	'<tool_response|>',
++	'<|eot_id|>',
++	'<|im_start|>',
++	'<|im_end|>',
++	'<|end|>',
++	'<|endoftext|>'
++];
++
++const ALL_TRIGGERS: readonly string[] = [
++	...BLOCK_OPENERS.map((entry) => entry.open),
++	...KNOWN_CONTROL_TOKENS
++];
++
++const MAX_TRIGGER_LENGTH = Math.max(...ALL_TRIGGERS.map((token) => token.length));
++
++const TITLE_MIN_LENGTH = 3;
++const TITLE_MAX_LENGTH = 100;
++const TITLE_FALLBACK_MAX_LENGTH = 60;
++
++export interface SpecialTokenStreamFilter {
++	push(chunk: string): string;
++	flush(): string;
++}
++
++/**
++ * Creates a stateful streaming filter that removes explicit known model control
++ * tokens and leaked reasoning blocks (`<|channel>thought...<channel|>`,
++ * `<think>...</think>`), even when markers are split across chunk boundaries.
++ */
++export function createSpecialTokenStreamFilter(): SpecialTokenStreamFilter {
++	let pending = '';
++	let activeClose: string | null = null;
++
++	const findEarliestTrigger = (
++		text: string
++	): { index: number; length: number; close: string | null } | null => {
++		const lowered = text.toLowerCase();
++		let best: { index: number; length: number; close: string | null } | null = null;
++
++		for (const block of BLOCK_OPENERS) {
++			const idx = lowered.indexOf(block.open);
++			if (
++				idx !== -1 &&
++				(best === null ||
++					idx < best.index ||
++					(idx === best.index && block.open.length > best.length))
++			) {
++				best = { index: idx, length: block.open.length, close: block.close };
++			}
++		}
++
++		for (const token of KNOWN_CONTROL_TOKENS) {
++			const idx = lowered.indexOf(token);
++			if (
++				idx !== -1 &&
++				(best === null || idx < best.index || (idx === best.index && token.length > best.length))
++			) {
++				best = { index: idx, length: token.length, close: null };
++			}
++		}
++
++		return best;
++	};
++
++	const isPrefixOfLongerTrigger = (tail: string, matchedLength: number): boolean => {
++		const lowered = tail.toLowerCase();
++		return ALL_TRIGGERS.some(
++			(trigger) => trigger.length > matchedLength && trigger.startsWith(lowered)
++		);
++	};
++
++	const longestPartialPrefixLength = (text: string): number => {
++		const lowered = text.toLowerCase();
++		const maxCheck = Math.min(lowered.length, MAX_TRIGGER_LENGTH - 1);
++		for (let len = maxCheck; len >= 1; len -= 1) {
++			const suffix = lowered.slice(lowered.length - len);
++			if (ALL_TRIGGERS.some((trigger) => trigger.startsWith(suffix))) {
++				return len;
++			}
++		}
++		return 0;
++	};
++
++	const drain = (isFinal: boolean): string => {
++		let emitted = '';
++
++		while (pending.length > 0) {
++			if (activeClose !== null) {
++				const closeIdx = pending.toLowerCase().indexOf(activeClose);
++				if (closeIdx !== -1) {
++					pending = pending.slice(closeIdx + activeClose.length);
++					activeClose = null;
++					continue;
++				}
++				if (isFinal) {
++					pending = '';
++					activeClose = null;
++					break;
++				}
++				const keep = activeClose.length - 1;
++				if (pending.length > keep) {
++					pending = pending.slice(pending.length - keep);
++				}
++				break;
++			}
++
++			const match = findEarliestTrigger(pending);
++			if (match) {
++				if (match.index > 0) {
++					emitted += pending.slice(0, match.index);
++					pending = pending.slice(match.index);
++				}
++				// Wait for more characters when a shorter standalone token (such as `<|channel>`)
++				// could still extend into a longer block opener (`<|channel>thought`).
++				if (!isFinal && isPrefixOfLongerTrigger(pending, match.length)) {
++					break;
++				}
++				pending = pending.slice(match.length);
++				if (match.close) activeClose = match.close;
++				continue;
++			}
++
++			if (isFinal) {
++				emitted += pending;
++				pending = '';
++				break;
++			}
++
++			const keep = longestPartialPrefixLength(pending);
++			const safeEnd = pending.length - keep;
++			if (safeEnd > 0) {
++				emitted += pending.slice(0, safeEnd);
++				pending = pending.slice(safeEnd);
++			}
++			break;
++		}
++
++		return emitted;
++	};
++
++	return {
++		push(chunk: string): string {
++			if (!chunk) return '';
++			pending += chunk;
++			return drain(false);
++		},
++
++		flush(): string {
++			return drain(true);
++		}
++	};
++}
++
++/**
++ * Removes leaked reasoning blocks and an explicit set of known model control
++ * tokens from text output without matching arbitrary `<|...>` sequences.
++ */
++export function stripModelSpecialTokens(text: string): string {
++	if (!text) return '';
++	const filter = createSpecialTokenStreamFilter();
++	return filter.push(text) + filter.flush();
++}
++
++function truncateAtWordBoundary(text: string, maxLength: number): string {
++	if (text.length <= maxLength) return text;
++	const slice = text.slice(0, maxLength).trimEnd();
++	const lastSpace = slice.lastIndexOf(' ');
++	const truncated = lastSpace >= 20 ? slice.slice(0, lastSpace).trimEnd() : slice;
++	return `${truncated}…`;
++}
++
++function fallbackTitleFromMessage(userMessage: string, defaultTitle: string): string {
++	const cleaned = stripModelSpecialTokens(userMessage).replace(/\s+/g, ' ').trim();
++	if (!cleaned) return defaultTitle;
++	return truncateAtWordBoundary(cleaned, TITLE_FALLBACK_MAX_LENGTH);
++}
++
++/**
++ * Cleans a generated chat title, caps its length, and falls back to the user's
++ * question (first ~60 chars) whenever the cleaned title is empty or shorter
++ * than 3 characters.
++ */
++export function sanitizeChatTitle(
++	rawTitle: string | null | undefined,
++	userMessage: string,
++	defaultTitle: string
++): string {
++	const stripped = stripModelSpecialTokens(rawTitle ?? '');
++	const firstLine =
++		stripped
++			.split(/\r?\n/)
++			.map((line) => line.trim())
++			.find((line) => line.length > 0) ?? '';
++
++	const cleaned = firstLine
++		.replace(/^#+\s*/, '')
++		.replace(/^\*\*|\*\*$/g, '')
++		.replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, '')
++		.replace(/\s+/g, ' ')
++		.trim();
++
++	if (cleaned.length < TITLE_MIN_LENGTH) {
++		return fallbackTitleFromMessage(userMessage, defaultTitle);
++	}
++
++	return truncateAtWordBoundary(cleaned, TITLE_MAX_LENGTH);
++}
+diff --git a/src/lib/server/providers/llamacpp/llamacpp.ts b/src/lib/server/providers/llamacpp/llamacpp.ts
+index 87b89cf..6cf39b9 100644
+--- a/src/lib/server/providers/llamacpp/llamacpp.ts
++++ b/src/lib/server/providers/llamacpp/llamacpp.ts
+@@ -8,6 +8,7 @@ import {
+ 	type ChatModelFunctions
+ } from 'node-llama-cpp';
+ 
++import { createSpecialTokenStreamFilter } from '#lib/server/chat/sanitize';
+ import { generateToolCallId } from '../endpoint';
+ import {
+ 	Provider,
+@@ -103,6 +104,7 @@ export class LlamaCpp extends Provider {
+ 							: { thoughtTokens };
+ 					}
+ 
++					const tokenFilter = createSpecialTokenStreamFilter();
+ 					const response = await chat.generateResponse(history, {
+ 						functions,
+ 						tokenBias,
+@@ -116,10 +118,13 @@ export class LlamaCpp extends Provider {
+ 								if (chunk.segmentType === 'thought') thinkingTokens += chunk.tokens.length;
+ 								collector.thinking(chunk.text);
+ 							} else if (chunk.type == null) {
+-								collector.text(chunk.text);
++								const cleanText = tokenFilter.push(chunk.text);
++								if (cleanText) collector.text(cleanText);
+ 							}
+ 						}
+ 					});
++					const trailingText = tokenFilter.flush();
++					if (trailingText) collector.text(trailingText);
+ 
+ 					const meterDiff = chat.sequence.tokenMeter.diff(beforeMeter);
+ 					const totalGenerated = meterDiff.usedOutputTokens;
+-- 
+2.43.0
+

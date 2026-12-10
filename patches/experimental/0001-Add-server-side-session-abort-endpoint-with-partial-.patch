@@ -1,0 +1,134 @@
+From 48694071260cb4beb5472120435da3b4e627b4c9 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:08:57 -0500
+Subject: [PATCH 1/4] Add server-side session abort endpoint with partial turn
+ persistence
+
+---
+ src/lib/constants/api-endpoints.ts            |  3 ++-
+ src/lib/server/chat/active-runs.ts            | 27 +++++++++++++++++++
+ .../(app)/sessions/[id]/abort/+server.ts      | 20 ++++++++++++++
+ .../(app)/sessions/[id]/messages/+server.ts   | 10 ++++++-
+ 4 files changed, 58 insertions(+), 2 deletions(-)
+ create mode 100644 src/lib/server/chat/active-runs.ts
+ create mode 100644 src/routes/(app)/sessions/[id]/abort/+server.ts
+
+diff --git a/src/lib/constants/api-endpoints.ts b/src/lib/constants/api-endpoints.ts
+index 462196f..0f0907e 100644
+--- a/src/lib/constants/api-endpoints.ts
++++ b/src/lib/constants/api-endpoints.ts
+@@ -127,7 +127,8 @@ export const API_SETUP = {
+ export const API_SESSIONS = {
+ 	BASE: '/sessions',
+ 	byId: (id: string) => `/sessions/${segment(id)}`,
+-	messages: (id: string) => `/sessions/${segment(id)}/messages`
++	messages: (id: string) => `/sessions/${segment(id)}/messages`,
++	abort: (id: string) => `/sessions/${segment(id)}/abort`
+ };
+ 
+ export const API_THEME = '/theme';
+diff --git a/src/lib/server/chat/active-runs.ts b/src/lib/server/chat/active-runs.ts
+new file mode 100644
+index 0000000..9d97b87
+--- /dev/null
++++ b/src/lib/server/chat/active-runs.ts
+@@ -0,0 +1,27 @@
++/**
++ * Process-local registry of in-flight chat generations keyed by session ID.
++ * Only tracks runs executing inside the current Node server process.
++ */
++const activeRuns = new Map<string, AbortController>();
++
++export function registerActiveRun(sessionId: string, controller: AbortController): void {
++	const existing = activeRuns.get(sessionId);
++	if (existing && existing !== controller) {
++		existing.abort();
++	}
++	activeRuns.set(sessionId, controller);
++}
++
++export function clearActiveRun(sessionId: string, controller: AbortController): void {
++	if (activeRuns.get(sessionId) === controller) {
++		activeRuns.delete(sessionId);
++	}
++}
++
++export function abortActiveRun(sessionId: string): boolean {
++	const controller = activeRuns.get(sessionId);
++	if (!controller) return false;
++	activeRuns.delete(sessionId);
++	controller.abort();
++	return true;
++}
+diff --git a/src/routes/(app)/sessions/[id]/abort/+server.ts b/src/routes/(app)/sessions/[id]/abort/+server.ts
+new file mode 100644
+index 0000000..500e8ba
+--- /dev/null
++++ b/src/routes/(app)/sessions/[id]/abort/+server.ts
+@@ -0,0 +1,20 @@
++import { createLogger } from '#lib/server/logging';
++import { abortActiveRun } from '#lib/server/chat/active-runs';
++import { SessionsRepository } from '#lib/server/repositories';
++import type { RequestHandler } from './$types';
++
++const log = createLogger('chat');
++
++export const POST: RequestHandler = async ({ params }) => {
++	const session = await SessionsRepository.find(params.id);
++	if (!session) {
++		return Response.json({ error: 'Session not found' }, { status: 404 });
++	}
++
++	const aborted = abortActiveRun(params.id);
++	log.info('Chat generation abort requested', {
++		sessionId: params.id,
++		aborted
++	});
++	return Response.json({ sessionId: params.id, aborted });
++};
+diff --git a/src/routes/(app)/sessions/[id]/messages/+server.ts b/src/routes/(app)/sessions/[id]/messages/+server.ts
+index b3e02e1..9dfcfcb 100644
+--- a/src/routes/(app)/sessions/[id]/messages/+server.ts
++++ b/src/routes/(app)/sessions/[id]/messages/+server.ts
+@@ -15,6 +15,7 @@ import type {
+ 	UserMessageMetadata
+ } from '#lib/types';
+ import { runAgent } from '#lib/server/agent/runner';
++import { clearActiveRun, registerActiveRun } from '#lib/server/chat/active-runs';
+ import { runAutoSearch } from '#lib/server/chat/auto-search';
+ import {
+ 	createDocumentMessages,
+@@ -111,6 +112,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
+ 		!body.conversational && body.search_enabled !== false && !toolNames.includes('search');
+ 
+ 	const abortController = new AbortController();
++	registerActiveRun(params.id, abortController);
+ 	const options: ProviderChatOptions = {
+ 		temperature: body.temperature,
+ 		topK: body.top_k,
+@@ -244,15 +246,21 @@ export const POST: RequestHandler = async ({ params, request }) => {
+ 			try {
+ 				await generate(emit);
+ 			} catch (error) {
+-				if (abortController.signal.aborted) return;
++				if (abortController.signal.aborted) {
++					log.info('Chat generation aborted');
++					await persistTurn(partialContent, null);
++					return;
++				}
+ 				throw error;
+ 			} finally {
+ 				finished = true;
++				clearActiveRun(params.id, abortController);
+ 			}
+ 		},
+ 		(error) => ({ type: 'error', message: error instanceof Error ? error.message : String(error) }),
+ 		() => {
+ 			if (!finished) log.info('Chat generation cancelled');
++			clearActiveRun(params.id, abortController);
+ 			abortController.abort();
+ 			void persistTurn(partialContent, null);
+ 		}
+-- 
+2.43.0
+

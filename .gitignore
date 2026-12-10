@@ -1,0 +1,29 @@
+# Dependencies & environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Databases, binary caches, and local data
+*.db
+*.db-shm
+*.db-wal
+*.pkl
+data/
+.env
+.env.*
+
+# Logs and archives
+*.log
+*.zip
+*.tar.gz
+
+# Generated JSONL outputs (allow illustrative examples)
+*.jsonl
+!eval/qset/examples/*.jsonl
+
+# Local build/scratch directories
+.svelte-kit/
+build/
+dist/

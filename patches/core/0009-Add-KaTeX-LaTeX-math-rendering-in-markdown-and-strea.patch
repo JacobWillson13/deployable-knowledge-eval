@@ -1,0 +1,406 @@
+From 98962965886f31d210e4d002fa3a887455c398c7 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:08:20 -0500
+Subject: [PATCH 9/9] Add KaTeX LaTeX math rendering in markdown and streaming
+ chat
+
+---
+ package-lock.json                             |   1 +
+ package.json                                  |   1 +
+ src/app.css                                   |   1 +
+ .../app/chat/ChatStreamingIndicator.svelte    |   6 +
+ .../MarkdownContent/markdown-content.css      |  12 +
+ src/lib/utils/markdown-math.ts                | 263 ++++++++++++++++++
+ src/lib/utils/markdown.ts                     |  13 +-
+ 7 files changed, 296 insertions(+), 1 deletion(-)
+ create mode 100644 src/lib/utils/markdown-math.ts
+
+diff --git a/package-lock.json b/package-lock.json
+index cb0dc0f..5e11396 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -34,6 +34,7 @@
+ 				"ffmpeg-static": "^5.3.0",
+ 				"google-auth-library": "^11.3.4",
+ 				"jsdom": "^30.0.1",
++				"katex": "^0.19.1",
+ 				"markdown-it": "^14.3.2",
+ 				"node-llama-cpp": "^3.19.1",
+ 				"onnxruntime-node": "^1.30.0",
+diff --git a/package.json b/package.json
+index 31542ec..090b33f 100644
+--- a/package.json
++++ b/package.json
+@@ -84,6 +84,7 @@
+ 		"ffmpeg-static": "^5.3.0",
+ 		"google-auth-library": "^11.3.4",
+ 		"jsdom": "^30.0.1",
++		"katex": "^0.19.1",
+ 		"markdown-it": "^14.3.2",
+ 		"node-llama-cpp": "^3.19.1",
+ 		"onnxruntime-node": "^1.30.0",
+diff --git a/src/app.css b/src/app.css
+index fc2ed45..abdfe19 100644
+--- a/src/app.css
++++ b/src/app.css
+@@ -4,6 +4,7 @@
+ @plugin '@tailwindcss/forms';
+ @plugin '@tailwindcss/typography';
+ @import '../node_modules/tw-animate-css/dist/tw-animate.css';
++@import 'katex/dist/katex.min.css';
+ /* Global so the notebook editor is styled even when no chat is mounted */
+ @import './lib/components/app/content/MarkdownContent/markdown-content.css';
+ 
+diff --git a/src/lib/components/app/chat/ChatStreamingIndicator.svelte b/src/lib/components/app/chat/ChatStreamingIndicator.svelte
+index 2a9f5ce..64ae949 100644
+--- a/src/lib/components/app/chat/ChatStreamingIndicator.svelte
++++ b/src/lib/components/app/chat/ChatStreamingIndicator.svelte
+@@ -1,5 +1,6 @@
+ <script lang="ts">
+ 	import { Streamdown } from 'svelte-streamdown';
++	import Math from 'svelte-streamdown/math';
+ 	import type { AgentTraceItem } from '#lib/types';
+ 	import { ChatMessageContext } from './ChatMessageContext';
+ 
+@@ -29,11 +30,16 @@
+ 	{/if}
+ 	{#if error}<p class="text-xs text-destructive">{error}</p>{/if}
+ 	{#if streamedText}
++		<!-- Live streaming uses svelte-streamdown's marked math tokenizer ($/$$/\(/\[); completed
++		     messages re-render via markdown-it + markdown-math.ts, so edge-case currency or
++		     unclosed spans may briefly re-render when the stream finishes. -->
+ 		<Streamdown
+ 			baseTheme="shadcn"
+ 			class="markdown-content prose prose-sm max-w-none dark:prose-invert"
++			components={{ math: Math }}
+ 			content={streamedText}
+ 			controls={false}
++			katexConfig={{ output: 'html', strict: 'ignore', throwOnError: false }}
+ 		>
+ 			{#snippet code({ token })}
+ 				<pre><code>{token.text.replace(/\n+$/, '')}</code></pre>
+diff --git a/src/lib/components/app/content/MarkdownContent/markdown-content.css b/src/lib/components/app/content/MarkdownContent/markdown-content.css
+index 0b9937c..74cc42e 100644
+--- a/src/lib/components/app/content/MarkdownContent/markdown-content.css
++++ b/src/lib/components/app/content/MarkdownContent/markdown-content.css
+@@ -203,3 +203,15 @@
+ 	border-radius: 4px;
+ 	padding: 0.08em 0.3em;
+ }
++
++.markdown-content .dk-math-block,
++.markdown-content .katex-display {
++	margin: 0.65em 0;
++	max-width: 100%;
++	overflow-x: auto;
++	overflow-y: hidden;
++}
++
++.markdown-content .katex {
++	font-size: 1.05em;
++}
+diff --git a/src/lib/utils/markdown-math.ts b/src/lib/utils/markdown-math.ts
+new file mode 100644
+index 0000000..ba7565f
+--- /dev/null
++++ b/src/lib/utils/markdown-math.ts
+@@ -0,0 +1,263 @@
++import type MarkdownIt from 'markdown-it';
++import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
++import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
++import katex from 'katex';
++
++const PROSE_AFTER_NUMBER = /^\d[\d,]*(?:\.\d+)?[.,;:!?)]*\s+[a-z]{2,}\b/i;
++
++function isWhitespace(code: number): boolean {
++	return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
++}
++
++function isDigit(code: number): boolean {
++	return code >= 0x30 && code <= 0x39;
++}
++
++function isAsciiWord(code: number): boolean {
++	return (
++		isDigit(code) ||
++		(code >= 0x41 && code <= 0x5a) ||
++		(code >= 0x61 && code <= 0x7a) ||
++		code === 0x5f
++	);
++}
++
++function isEscaped(src: string, index: number): boolean {
++	let backslashes = 0;
++	for (let i = index - 1; i >= 0 && src.charCodeAt(i) === 0x5c; i--) {
++		backslashes += 1;
++	}
++	return backslashes % 2 === 1;
++}
++
++function hasBalancedDelimiters(expr: string): boolean {
++	let parens = 0;
++	let brackets = 0;
++	let braces = 0;
++	for (let i = 0; i < expr.length; i++) {
++		const ch = expr[i];
++		if (ch === '\\') {
++			i += 1;
++			continue;
++		}
++		if (ch === '(') parens += 1;
++		else if (ch === ')') parens -= 1;
++		else if (ch === '[') brackets += 1;
++		else if (ch === ']') brackets -= 1;
++		else if (ch === '{') braces += 1;
++		else if (ch === '}') braces -= 1;
++		if (parens < 0 || brackets < 0 || braces < 0) return false;
++	}
++	return parens === 0 && brackets === 0 && braces === 0;
++}
++
++function looksLikeInlineMath(expr: string): boolean {
++	if (!expr) return false;
++	// Reject currency-style spans like "2 to " or "1,200 per year"
++	if (PROSE_AFTER_NUMBER.test(expr)) return false;
++	// Reject unbalanced grouping if the expression starts with a bare number (e.g. "$5, ($x$)")
++	if (isDigit(expr.charCodeAt(0)) && !hasBalancedDelimiters(expr)) return false;
++	return true;
++}
++
++function renderKatex(tex: string, displayMode: boolean): string {
++	return katex.renderToString(tex, {
++		displayMode,
++		output: 'html',
++		strict: 'ignore',
++		throwOnError: false
++	});
++}
++
++function matchClosingDelim(src: string, start: number, max: number, delim: string): number {
++	let pos = start;
++	while (pos < max) {
++		const idx = src.indexOf(delim, pos);
++		if (idx === -1 || idx >= max) return -1;
++		if (!isEscaped(src, idx)) return idx;
++		pos = idx + 1;
++	}
++	return -1;
++}
++
++function blockMath(
++	state: StateBlock,
++	startLine: number,
++	endLine: number,
++	silent: boolean
++): boolean {
++	const startPos = state.bMarks[startLine] + state.tShift[startLine];
++	const maxPos = state.eMarks[startLine];
++	if (startPos + 2 > maxPos) return false;
++
++	const first = state.src.slice(startPos, startPos + 2);
++	let closeDelim: string;
++	if (first === '$$') {
++		closeDelim = '$$';
++	} else if (first === '\\[') {
++		closeDelim = '\\]';
++	} else {
++		return false;
++	}
++
++	const firstLineRest = state.src.slice(startPos + 2, maxPos);
++	const sameLineClose = matchClosingDelim(firstLineRest, 0, firstLineRest.length, closeDelim);
++	if (sameLineClose !== -1) {
++		const trailing = firstLineRest.slice(sameLineClose + 2).trim();
++		if (trailing.length > 0) return false;
++		const content = firstLineRest.slice(0, sameLineClose).trim();
++		if (!content) return false;
++		if (silent) return true;
++
++		const token = state.push('math_block', 'math', 0);
++		token.block = true;
++		token.content = content;
++		token.map = [startLine, startLine + 1];
++		token.markup = first;
++		state.line = startLine + 1;
++		return true;
++	}
++
++	// Multi-line block math
++	let nextLine = startLine;
++	let closingLine = -1;
++	let closingOffset = -1;
++
++	while (nextLine + 1 < endLine) {
++		nextLine += 1;
++		const lineStart = state.bMarks[nextLine] + state.tShift[nextLine];
++		const lineMax = state.eMarks[nextLine];
++		if (lineStart < lineMax && state.sCount[nextLine] < state.blkIndent) break;
++
++		const lineText = state.src.slice(lineStart, lineMax);
++		const closeIdx = matchClosingDelim(lineText, 0, lineText.length, closeDelim);
++		if (closeIdx !== -1 && lineText.slice(closeIdx + 2).trim().length === 0) {
++			closingLine = nextLine;
++			closingOffset = closeIdx;
++			break;
++		}
++	}
++
++	if (closingLine === -1) return false;
++	if (silent) return true;
++
++	const lines: string[] = [];
++	if (firstLineRest.trim()) lines.push(firstLineRest);
++	for (let line = startLine + 1; line < closingLine; line++) {
++		lines.push(state.src.slice(state.bMarks[line], state.eMarks[line]));
++	}
++	const lastLinePrefix = state.src
++		.slice(state.bMarks[closingLine] + state.tShift[closingLine], state.eMarks[closingLine])
++		.slice(0, closingOffset);
++	if (lastLinePrefix.trim()) lines.push(lastLinePrefix);
++
++	const token = state.push('math_block', 'math', 0);
++	token.block = true;
++	token.content = lines.join('\n').trim();
++	token.map = [startLine, closingLine + 1];
++	token.markup = first;
++	state.line = closingLine + 1;
++	return true;
++}
++
++function inlineMath(state: StateInline, silent: boolean): boolean {
++	const src = state.src;
++	const pos = state.pos;
++	const max = state.posMax;
++
++	if (pos >= max) return false;
++	const ch = src.charCodeAt(pos);
++
++	// LaTeX \(...\) and \[...\]
++	if (ch === 0x5c /* \ */ && pos + 1 < max && !isEscaped(src, pos)) {
++		const next = src.charCodeAt(pos + 1);
++		if (next !== 0x28 /* ( */ && next !== 0x5b /* [ */) return false;
++
++		const displayMode = next === 0x5b;
++		const closeDelim = displayMode ? '\\]' : '\\)';
++		const closeIdx = matchClosingDelim(src, pos + 2, max, closeDelim);
++		if (closeIdx === -1) return false;
++
++		const content = src.slice(pos + 2, closeIdx).trim();
++		if (!content) return false;
++
++		if (!silent) {
++			const token = state.push(displayMode ? 'math_inline_display' : 'math_inline', 'math', 0);
++			token.markup = displayMode ? '\\[' : '\\(';
++			token.content = content;
++		}
++		state.pos = closeIdx + 2;
++		return true;
++	}
++
++	if (ch !== 0x24 /* $ */ || isEscaped(src, pos)) return false;
++
++	// Inline $$...$$
++	if (pos + 1 < max && src.charCodeAt(pos + 1) === 0x24) {
++		const closeIdx = matchClosingDelim(src, pos + 2, max, '$$');
++		if (closeIdx === -1) return false;
++
++		const content = src.slice(pos + 2, closeIdx).trim();
++		if (!content) return false;
++
++		if (!silent) {
++			const token = state.push('math_inline_display', 'math', 0);
++			token.markup = '$$';
++			token.content = content;
++		}
++		state.pos = closeIdx + 2;
++		return true;
++	}
++
++	// Inline $...$ with strict Pandoc/currency-safe rules:
++	// 1. Opening $ must not be preceded by an ASCII word/digit char (e.g. 100$ or foo$bar).
++	if (pos > 0 && isAsciiWord(src.charCodeAt(pos - 1))) return false;
++	// 2. Opening $ must not be followed by whitespace or another $.
++	if (pos + 1 >= max) return false;
++	const afterOpen = src.charCodeAt(pos + 1);
++	if (isWhitespace(afterOpen) || afterOpen === 0x24) return false;
++
++	// 3. Scan for the FIRST unescaped $ on the same line (never bridge across another $ or backtick).
++	let closeIdx = -1;
++	for (let i = pos + 1; i < max; i++) {
++		const code = src.charCodeAt(i);
++		if (code === 0x0a || code === 0x60 /* ` */) return false;
++		if (code === 0x5c) {
++			i += 1;
++			continue;
++		}
++		if (code === 0x24) {
++			closeIdx = i;
++			break;
++		}
++	}
++	if (closeIdx === -1 || closeIdx === pos + 1) return false;
++
++	// 4. Closing $ must not be preceded by whitespace, and must not be followed by a digit
++	//    (blocks "$2 to $5", "$0.60 and $1.20", "$100 vs $200").
++	if (isWhitespace(src.charCodeAt(closeIdx - 1))) return false;
++	if (closeIdx + 1 < max && isDigit(src.charCodeAt(closeIdx + 1))) return false;
++
++	const content = src.slice(pos + 1, closeIdx);
++	if (!looksLikeInlineMath(content)) return false;
++
++	if (!silent) {
++		const token = state.push('math_inline', 'math', 0);
++		token.markup = '$';
++		token.content = content;
++	}
++	state.pos = closeIdx + 1;
++	return true;
++}
++
++export function markdownMathPlugin(md: MarkdownIt): void {
++	md.block.ruler.before('fence', 'math_block', blockMath, {
++		alt: ['paragraph', 'reference', 'blockquote', 'list']
++	});
++	md.inline.ruler.before('escape', 'math_inline', inlineMath);
++
++	md.renderer.rules.math_inline = (tokens, idx) => renderKatex(tokens[idx].content, false);
++	md.renderer.rules.math_inline_display = (tokens, idx) => renderKatex(tokens[idx].content, true);
++	md.renderer.rules.math_block = (tokens, idx) =>
++		`<div class="dk-math-block">${renderKatex(tokens[idx].content, true)}</div>\n`;
++}
+diff --git a/src/lib/utils/markdown.ts b/src/lib/utils/markdown.ts
+index 18c014e..c902b7d 100644
+--- a/src/lib/utils/markdown.ts
++++ b/src/lib/utils/markdown.ts
+@@ -1,16 +1,27 @@
+ import { browser } from '$app/env';
+ import MarkdownIt from 'markdown-it';
+ import DOMPurify from 'dompurify';
++import { markdownMathPlugin } from './markdown-math';
+ 
+ const md = new MarkdownIt({ html: false, linkify: true });
++md.use(markdownMathPlugin);
+ md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
+ 	tokens[idx].attrSet('target', '_blank');
+ 	tokens[idx].attrSet('rel', 'noopener noreferrer');
+ 	return self.renderToken(tokens, idx, options);
+ };
+ 
++// Safe to allow `style` and SVG here because MarkdownIt runs with `html: false`:
++// arbitrary user/model HTML is escaped before markdownMathPlugin runs, so inline
++// styles and SVGs come exclusively from KaTeX's layout output while DOMPurify
++// still strips scripts, event handlers, and unsafe URLs.
++const PURIFY_CONFIG = {
++	USE_PROFILES: { html: true, svg: true },
++	ADD_ATTR: ['target', 'rel', 'aria-hidden', 'style']
++};
++
+ export function renderMarkdown(text = ''): string {
+ 	const html = md.render(text.trim());
+ 	if (!browser) return html;
+-	return DOMPurify.sanitize(html);
++	return DOMPurify.sanitize(html, PURIFY_CONFIG);
+ }
+-- 
+2.43.0
+

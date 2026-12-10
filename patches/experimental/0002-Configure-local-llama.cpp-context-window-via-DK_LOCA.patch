@@ -1,0 +1,244 @@
+From 36940900dae9c6dd94d2f49fdcad02bb8a736a10 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:10:10 -0500
+Subject: [PATCH 2/4] Configure local llama.cpp context window via
+ DK_LOCAL_CONTEXT_WINDOW
+
+---
+ src/lib/server/agent/runner.ts                | 11 +++--
+ src/lib/server/providers/llamacpp/llamacpp.ts | 23 ++++++++-
+ src/lib/server/providers/llamacpp/runtime.ts  | 47 ++++++++++++++++++-
+ src/lib/server/providers/provider.ts          |  4 ++
+ .../(app)/sessions/[id]/messages/+server.ts   |  5 +-
+ 5 files changed, 82 insertions(+), 8 deletions(-)
+
+diff --git a/src/lib/server/agent/runner.ts b/src/lib/server/agent/runner.ts
+index 69c8d3c..4072308 100644
+--- a/src/lib/server/agent/runner.ts
++++ b/src/lib/server/agent/runner.ts
+@@ -78,7 +78,6 @@ export async function runAgent({
+ 	const transcript = [...messages];
+ 	const definitions = toolRegistry.definitions(toolNames);
+ 	const maxTurns = clampAgentMaxTurns(maxToolTurns);
+-	const budgetChars = transcriptBudgetChars(chatOptions, provider.contextWindowTokens);
+ 	const compactExemptTools = toolRegistry.compactExemptIds();
+ 	const nudgeGoals = createGoalNudger();
+ 	const outputs = new Map<string, AgentOutput>();
+@@ -103,6 +102,8 @@ export async function runAgent({
+ 			definitions.length && Number.isFinite(maxTurns)
+ 				? turnBudgetNote(toolTurns, maxTurns, toolsAvailable)
+ 				: '';
++		const contextWindowTokens = provider.contextWindowTokensFor(model);
++		const budgetChars = transcriptBudgetChars(chatOptions, contextWindowTokens);
+ 		const compactedCount = compactTranscript(
+ 			transcript,
+ 			budgetChars - budgetNote.length,
+@@ -112,7 +113,7 @@ export async function runAgent({
+ 			agentLog.info('Compacted agent transcript', {
+ 				compactedCount,
+ 				budgetChars: budgetChars - budgetNote.length,
+-				contextWindowTokens: provider.contextWindowTokens,
++				contextWindowTokens,
+ 				modelTurn: modelTurns + 1
+ 			});
+ 		}
+@@ -339,7 +340,11 @@ function transcriptBudgetChars(
+ 		(options.maxTokens ?? DEFAULT_ASSISTANT_CONFIG.maxTokens) +
+ 		Math.max(0, options.reasoningBudget ?? 0);
+ 	const budget = (contextWindowTokens - reservedTokens) * ESTIMATED_CHARACTERS_PER_TOKEN * 0.6;
+-	return Math.max(MIN_COMPACT_BUDGET_CHARS, Math.round(budget));
++	const minBudget = Math.min(
++		MIN_COMPACT_BUDGET_CHARS,
++		Math.round(contextWindowTokens * ESTIMATED_CHARACTERS_PER_TOKEN * 0.5)
++	);
++	return Math.max(minBudget, Math.round(budget));
+ }
+ 
+ function messageChars(message: ProviderChatMessage): number {
+diff --git a/src/lib/server/providers/llamacpp/llamacpp.ts b/src/lib/server/providers/llamacpp/llamacpp.ts
+index 6cf39b9..234138a 100644
+--- a/src/lib/server/providers/llamacpp/llamacpp.ts
++++ b/src/lib/server/providers/llamacpp/llamacpp.ts
+@@ -8,6 +8,7 @@ import {
+ 	type ChatModelFunctions
+ } from 'node-llama-cpp';
+ 
++import { CONTEXT_WINDOW_TOKENS_MAX } from '#lib/constants';
+ import { createSpecialTokenStreamFilter } from '#lib/server/chat/sanitize';
+ import { generateToolCallId } from '../endpoint';
+ import {
+@@ -19,11 +20,26 @@ import {
+ } from '../provider';
+ import { Collector } from '../stream';
+ import { Gemma4GgufJinjaChatWrapper } from './gemma4-jinja-wrapper';
+-import { listLocalModelFiles, resolveLocalModelPath, withChat } from './runtime';
++import {
++	getAllocatedLocalContextWindow,
++	listLocalModelFiles,
++	resolveConfiguredLocalContextWindow,
++	resolveLocalModelPath,
++	withChat
++} from './runtime';
+ 
+ export class LlamaCpp extends Provider {
+ 	override id = 'llamacpp';
+ 	override name = 'Local (llama.cpp)';
++	override contextWindowTokens = resolveConfiguredLocalContextWindow() ?? CONTEXT_WINDOW_TOKENS_MAX;
++
++	override contextWindowTokensFor(model: string): number {
++		const allocated = getAllocatedLocalContextWindow(model);
++		if (allocated === undefined) return this.contextWindowTokens;
++		return resolveConfiguredLocalContextWindow() !== undefined
++			? allocated
++			: Math.min(CONTEXT_WINDOW_TOKENS_MAX, allocated);
++	}
+ 
+ 	override async complete(
+ 		model: string,
+@@ -73,6 +89,11 @@ export class LlamaCpp extends Provider {
+ 						hasTools: Boolean(functions)
+ 					});
+ 					const beforeMeter = chat.sequence.tokenMeter.getState();
++					const configuredContext = resolveConfiguredLocalContextWindow();
++					this.contextWindowTokens =
++						configuredContext !== undefined
++							? chat.context.contextSize
++							: Math.min(CONTEXT_WINDOW_TOKENS_MAX, chat.context.contextSize);
+ 					const effectiveMaxTokens =
+ 						options.maxTokens === undefined
+ 							? undefined
+diff --git a/src/lib/server/providers/llamacpp/runtime.ts b/src/lib/server/providers/llamacpp/runtime.ts
+index d660e23..922f9cd 100644
+--- a/src/lib/server/providers/llamacpp/runtime.ts
++++ b/src/lib/server/providers/llamacpp/runtime.ts
+@@ -40,23 +40,59 @@ const MODELS_DIR = resolve(process.cwd(), 'models');
+ const log = createLogger('models');
+ 
+ const MODEL_FILE_PATTERN = /^[\w][\w.-]*\.gguf$/i;
++const MAX_LOCAL_CONTEXT_WINDOW_TOKENS = 2_000_000;
++
++/**
++ * Parses `DK_LOCAL_CONTEXT_WINDOW` when set to a positive integer. Returns `undefined` when
++ * unset or invalid so `llama.cpp` keeps upstream `'auto'` allocation.
++ */
++export function resolveConfiguredLocalContextWindow(): number | undefined {
++	const raw = process.env.DK_LOCAL_CONTEXT_WINDOW?.trim();
++	if (!raw) return undefined;
++	if (!/^\d+$/.test(raw)) {
++		log.warn('Ignoring invalid DK_LOCAL_CONTEXT_WINDOW; using default', { value: raw });
++		return undefined;
++	}
++	const parsed = Number.parseInt(raw, 10);
++	if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_LOCAL_CONTEXT_WINDOW_TOKENS) {
++		log.warn('Ignoring out-of-range DK_LOCAL_CONTEXT_WINDOW; using default', { value: raw });
++		return undefined;
++	}
++	return parsed;
++}
+ 
+ type LlamaModuleState = {
+ 	nlc?: Promise<typeof import('node-llama-cpp')>;
+ 	llamaInstance?: { gpu: LlamaGpuMode; promise: Promise<Llama> };
+ 	gpuTypes?: Promise<SupportedGpuType[]>;
+ 	runtime: Runtime | null;
++	allocatedContextSizes: Map<string, number>;
+ 	opQueue: Promise<unknown>;
+ 	activeDownload: { fileName: string; downloader: ModelDownloader | null } | null;
+ };
+ 
+-const state = ((
++const state: LlamaModuleState = ((
+ 	globalThis as typeof globalThis & { deployableKnowledgeLlamaState?: LlamaModuleState }
+ ).deployableKnowledgeLlamaState ??= {
+ 	runtime: null,
++	allocatedContextSizes: new Map<string, number>(),
+ 	opQueue: Promise.resolve(),
+ 	activeDownload: null
+ });
++state.allocatedContextSizes ??= new Map();
++
++/**
++ * Returns the last allocated llama.cpp context window (in tokens) for a local model file,
++ * or `undefined` if that model has not been loaded in this process yet.
++ */
++export function getAllocatedLocalContextWindow(model: string): number | undefined {
++	if (!MODEL_FILE_PATTERN.test(model)) return undefined;
++	const modelPath = resolveLocalModelPath(model);
++	if (state.runtime?.modelPath === modelPath) {
++		return state.runtime.context.contextSize;
++	}
++	return state.allocatedContextSizes.get(modelPath);
++}
+ 
+ const loadNlc = () => (state.nlc ??= import('node-llama-cpp'));
+ 
+@@ -193,7 +229,13 @@ async function getRuntime(modelPath: string, gpu: LlamaGpuMode): Promise<Runtime
+ 	const model = await llama.loadModel({ modelPath });
+ 	let context: LlamaContext | null = null;
+ 	try {
+-		context = await model.createContext({ contextSize: 'auto' });
++		const configuredContext = resolveConfiguredLocalContextWindow();
++		const requestedContextSize =
++			configuredContext !== undefined
++				? Math.min(configuredContext, model.trainContextSize)
++				: 'auto';
++		context = await model.createContext({ contextSize: requestedContextSize });
++		state.allocatedContextSizes.set(modelPath, context.contextSize);
+ 		const chatWrapper = resolveChatWrapper(model);
+ 		log.info('Chat model loaded', {
+ 			backend: llama.gpu || 'cpu',
+@@ -271,6 +313,7 @@ export function deleteLocalModel(fileName: string): Promise<void> {
+ 
+ 	return withLock(async () => {
+ 		if (state.runtime?.modelPath === path) await disposeRuntimeUnlocked();
++		state.allocatedContextSizes.delete(path);
+ 		if (existsSync(path)) await unlink(path);
+ 	});
+ }
+diff --git a/src/lib/server/providers/provider.ts b/src/lib/server/providers/provider.ts
+index aa2eefc..296fa73 100644
+--- a/src/lib/server/providers/provider.ts
++++ b/src/lib/server/providers/provider.ts
+@@ -131,6 +131,10 @@ export abstract class Provider {
+ 	abstract name: string;
+ 	readonly contextWindowTokens: number = CONTEXT_WINDOW_TOKENS_MAX;
+ 
++	contextWindowTokensFor(_model: string): number {
++		return this.contextWindowTokens;
++	}
++
+ 	abstract complete(
+ 		model: string,
+ 		messages: ProviderChatMessage[],
+diff --git a/src/routes/(app)/sessions/[id]/messages/+server.ts b/src/routes/(app)/sessions/[id]/messages/+server.ts
+index 9dfcfcb..43a6427 100644
+--- a/src/routes/(app)/sessions/[id]/messages/+server.ts
++++ b/src/routes/(app)/sessions/[id]/messages/+server.ts
+@@ -200,13 +200,14 @@ export const POST: RequestHandler = async ({ params, request }) => {
+ 			...(result.usage ? { usage: result.usage } : {}),
+ 			...(result.usageByTurn.length ? { usageByTurn: result.usageByTurn } : {})
+ 		};
++		const contextWindowTokens = provider.contextWindowTokensFor(modelId);
+ 		const saved = await persistTurn(result.content, {
+ 			agent: {
+ 				providerId,
+ 				modelId,
+ 				modelTurns: result.modelTurns,
+ 				toolTurns: result.toolTurns,
+-				contextWindowTokens: provider.contextWindowTokens,
++				contextWindowTokens,
+ 				trace
+ 			},
+ 			...(outputs.length ? { outputs } : {}),
+@@ -215,7 +216,7 @@ export const POST: RequestHandler = async ({ params, request }) => {
+ 
+ 		send({ type: 'complete', modelTurns: result.modelTurns, toolCalls, saved, ...usageFields });
+ 		log.info('Chat generation completed', {
+-			contextWindowTokens: provider.contextWindowTokens,
++			contextWindowTokens,
+ 			durationMs: Date.now() - started,
+ 			model: modelId,
+ 			modelTurns: result.modelTurns,
+-- 
+2.43.0
+

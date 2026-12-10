@@ -1,0 +1,614 @@
+From f920ac4afafbe607e4f50b498912d69bc5dc76dd Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:00:26 -0500
+Subject: [PATCH 2/9] Add token usage reporting across providers and agent
+ turns
+
+---
+ src/lib/server/agent/runner.ts                | 44 +++++++++---
+ src/lib/server/chat/generate-chat-title.ts    | 15 +++-
+ src/lib/server/providers/anthropic.ts         | 21 +++++-
+ src/lib/server/providers/chat-completions.ts  | 21 +++++-
+ src/lib/server/providers/llamacpp/llamacpp.ts | 41 +++++++++--
+ src/lib/server/providers/provider.ts          | 70 ++++++++++++++++++-
+ src/lib/server/providers/stream.ts            | 16 ++++-
+ src/lib/server/providers/vertex/vertex.ts     | 18 +++++
+ src/lib/types/agent.d.ts                      | 13 ++++
+ src/lib/types/api.d.ts                        | 11 ++-
+ .../(app)/sessions/[id]/messages/+server.ts   | 11 ++-
+ 11 files changed, 258 insertions(+), 23 deletions(-)
+
+diff --git a/src/lib/server/agent/runner.ts b/src/lib/server/agent/runner.ts
+index ea9e725..623b4da 100644
+--- a/src/lib/server/agent/runner.ts
++++ b/src/lib/server/agent/runner.ts
+@@ -1,12 +1,14 @@
+-import type {
+-	Provider,
+-	ProviderChatMessage,
+-	ProviderChatOptions,
+-	ProviderToolCall
++import {
++	logModelCallUsage,
++	sumTokenUsage,
++	type Provider,
++	type ProviderChatMessage,
++	type ProviderChatOptions,
++	type ProviderToolCall
+ } from '../providers/provider';
+ import { toolRegistry } from '../tools';
+ import type { ToolExecutionContext, ToolExecutionResult } from '../tools/types';
+-import type { AgentOutput, AgentProgressEvent, AgentTraceItem } from '#lib/types';
++import type { AgentOutput, AgentProgressEvent, AgentTraceItem, TokenUsage } from '#lib/types';
+ import { createReasoningTrace, createToolTrace } from '#lib/utils/agent-trace';
+ import {
+ 	AGENT_MAX_TURNS_MIN,
+@@ -35,6 +37,8 @@ export type AgentRunResult = {
+ 	toolTurns: number;
+ 	outputs: AgentOutput[];
+ 	trace: AgentTraceItem[];
++	usage?: TokenUsage;
++	usageByTurn: TokenUsage[];
+ };
+ 
+ // Sent in order when the model returns an empty answer: first a nudge to keep
+@@ -76,6 +80,7 @@ export async function runAgent({
+ 	const nudgeGoals = createGoalNudger();
+ 	const outputs = new Map<string, AgentOutput>();
+ 	const trace: AgentTraceItem[] = [];
++	const usageByTurn: TokenUsage[] = [];
+ 	let modelTurns = 0;
+ 	let toolTurns = 0;
+ 	let emptyTurns = 0;
+@@ -123,6 +128,7 @@ export async function runAgent({
+ 				});
+ 			}
+ 		);
++		if (turn.usage) usageByTurn.push(turn.usage);
+ 		const reasoningTrace = turn.reasoning.trim()
+ 			? createReasoningTrace(reasoningId, turn.reasoning)
+ 			: undefined;
+@@ -130,6 +136,8 @@ export async function runAgent({
+ 		onProgress({
+ 			kind: 'model',
+ 			status: 'completed',
++			turn: modelTurns,
++			...(turn.usage ? { usage: turn.usage } : {}),
+ 			requestedTools: turn.toolCalls.map((call) => call.function.name),
+ 			trace: reasoningTrace
+ 		});
+@@ -193,7 +201,16 @@ export async function runAgent({
+ 		}
+ 
+ 		logAgentComplete({ modelTurns, toolTurns });
+-		return { content, modelTurns, toolTurns, outputs: [...outputs.values()], trace };
++		const usage = sumTokenUsage(usageByTurn);
++		return {
++			content,
++			modelTurns,
++			toolTurns,
++			outputs: [...outputs.values()],
++			trace,
++			...(usage ? { usage } : {}),
++			usageByTurn
++		};
+ 	}
+ }
+ 
+@@ -240,6 +257,7 @@ async function streamTurn(
+ 	onReasoning: (accumulated: string) => void
+ ) {
+ 	let reasoning = '';
++	const started = Date.now();
+ 
+ 	logStreamStart(modelTurn);
+ 	const reply = await provider.complete(model, messages, options, (progress) => {
+@@ -252,12 +270,22 @@ async function streamTurn(
+ 		logStreamReasoning(progress.text);
+ 		onReasoning(reasoning);
+ 	});
++	logModelCallUsage({
++		provider: provider.id,
++		model,
++		purpose: 'chat',
++		turn: modelTurn,
++		reasoningBudget: options.reasoningBudget,
++		latencyMs: Date.now() - started,
++		usage: reply.usage
++	});
+ 
+ 	logStreamEnd(reply.toolCalls.map((call) => call.function.name));
+ 	return {
+ 		content: reply.content ?? '',
+ 		reasoning: reply.thinking ?? '',
+-		toolCalls: reply.toolCalls
++		toolCalls: reply.toolCalls,
++		usage: reply.usage
+ 	};
+ }
+ 
+diff --git a/src/lib/server/chat/generate-chat-title.ts b/src/lib/server/chat/generate-chat-title.ts
+index 8cf9912..48f694a 100644
+--- a/src/lib/server/chat/generate-chat-title.ts
++++ b/src/lib/server/chat/generate-chat-title.ts
+@@ -1,6 +1,10 @@
+ import { NEW_CHAT_TITLE } from '#lib/constants';
+ import { TITLE_GENERATION_PROMPT } from '#lib/server/agent/prompts';
+-import type { Provider, ProviderChatOptions } from '#lib/server/providers/provider';
++import {
++	logModelCallUsage,
++	type Provider,
++	type ProviderChatOptions
++} from '#lib/server/providers/provider';
+ 
+ // A title is a handful of tokens, but it runs as a second generation and holds
+ // the single local-model lock while it does. Inheriting the conversation's
+@@ -15,6 +19,7 @@ export async function generateChatTitle(
+ 	modelId: string,
+ 	options: ProviderChatOptions
+ ): Promise<string> {
++	const started = Date.now();
+ 	const reply = await provider.complete(
+ 		modelId,
+ 		[{ role: 'user', content: `${TITLE_GENERATION_PROMPT}\n\n${userMessage}` }],
+@@ -27,6 +32,14 @@ export async function generateChatTitle(
+ 		},
+ 		() => undefined
+ 	);
++	logModelCallUsage({
++		provider: provider.id,
++		model: modelId,
++		purpose: 'title',
++		reasoningBudget: TITLE_REASONING_BUDGET,
++		latencyMs: Date.now() - started,
++		usage: reply.usage
++	});
+ 
+ 	return reply.content?.trim().split('\n')[0] || NEW_CHAT_TITLE;
+ }
+diff --git a/src/lib/server/providers/anthropic.ts b/src/lib/server/providers/anthropic.ts
+index ee73699..8c9c46b 100644
+--- a/src/lib/server/providers/anthropic.ts
++++ b/src/lib/server/providers/anthropic.ts
+@@ -33,10 +33,17 @@ type BlockDelta =
+ 	| { type: 'thinking_delta'; thinking: string }
+ 	| { type: 'input_json_delta'; partial_json: string };
+ 
++type AnthropicUsage = {
++	input_tokens?: number;
++	output_tokens?: number;
++	cache_read_input_tokens?: number;
++};
++
+ type StreamEvent =
++	| { type: 'message_start'; message: { usage?: AnthropicUsage } }
+ 	| { type: 'content_block_start'; index: number; content_block: StartedBlock }
+ 	| { type: 'content_block_delta'; index: number; delta: BlockDelta }
+-	| { type: 'message_delta'; delta: { stop_reason?: string | null } }
++	| { type: 'message_delta'; delta: { stop_reason?: string | null }; usage?: AnthropicUsage }
+ 	| { type: 'message_stop' }
+ 	| { type: 'error'; error: { message: string } };
+ 
+@@ -164,6 +171,15 @@ function parseInput(value: string): Record<string, unknown> {
+ 
+ function applyEvent(event: StreamEvent, collector: Collector): boolean {
+ 	switch (event.type) {
++		case 'message_start':
++			if (event.message.usage) {
++				collector.usage({
++					inputTokens: event.message.usage.input_tokens,
++					outputTokens: event.message.usage.output_tokens,
++					cachedTokens: event.message.usage.cache_read_input_tokens
++				});
++			}
++			return false;
+ 		case 'content_block_start':
+ 			startBlock(event.index, event.content_block, collector);
+ 			return false;
+@@ -171,6 +187,9 @@ function applyEvent(event: StreamEvent, collector: Collector): boolean {
+ 			applyDelta(event.index, event.delta, collector);
+ 			return false;
+ 		case 'message_delta':
++			if (event.usage?.output_tokens !== undefined) {
++				collector.usage({ outputTokens: event.usage.output_tokens });
++			}
+ 			if (event.delta.stop_reason === 'refusal') {
+ 				throw new Error('The model declined to respond.');
+ 			}
+diff --git a/src/lib/server/providers/chat-completions.ts b/src/lib/server/providers/chat-completions.ts
+index 56a1b48..bd096ec 100644
+--- a/src/lib/server/providers/chat-completions.ts
++++ b/src/lib/server/providers/chat-completions.ts
+@@ -10,8 +10,17 @@ import {
+ } from './provider';
+ import { Collector, serverSentEvents } from './stream';
+ 
++type ChunkUsage = {
++	prompt_tokens?: number;
++	completion_tokens?: number;
++	total_tokens?: number;
++	prompt_tokens_details?: { cached_tokens?: number } | null;
++	completion_tokens_details?: { reasoning_tokens?: number } | null;
++};
++
+ type Chunk = {
+ 	choices?: { delta: ChunkDelta }[];
++	usage?: ChunkUsage | null;
+ 	error?: { message: string };
+ };
+ 
+@@ -60,7 +69,8 @@ export class ChatCompletions extends Provider {
+ 				parallel_tool_calls: options.tools ? true : undefined,
+ 				temperature: options.temperature,
+ 				max_tokens: options.maxTokens,
+-				stream: true
++				stream: true,
++				stream_options: { include_usage: true }
+ 			})
+ 		});
+ 		const collector = new Collector(onProgress);
+@@ -68,6 +78,15 @@ export class ChatCompletions extends Provider {
+ 
+ 		for await (const chunk of serverSentEvents<Chunk>(response)) {
+ 			if (chunk.error) throw remoteError(chunk.error.message);
++			if (chunk.usage) {
++				collector.usage({
++					inputTokens: chunk.usage.prompt_tokens,
++					outputTokens: chunk.usage.completion_tokens,
++					thinkingTokens: chunk.usage.completion_tokens_details?.reasoning_tokens,
++					cachedTokens: chunk.usage.prompt_tokens_details?.cached_tokens,
++					totalTokens: chunk.usage.total_tokens
++				});
++			}
+ 
+ 			for (const choice of chunk.choices ?? []) {
+ 				answered = true;
+diff --git a/src/lib/server/providers/llamacpp/llamacpp.ts b/src/lib/server/providers/llamacpp/llamacpp.ts
+index 17c1351..1f7312d 100644
+--- a/src/lib/server/providers/llamacpp/llamacpp.ts
++++ b/src/lib/server/providers/llamacpp/llamacpp.ts
+@@ -39,14 +39,21 @@ export class LlamaCpp extends Provider {
+ 					{ description: fn.description, params: fn.parameters }
+ 				])
+ 			) as ChatModelFunctions);
++		const history = toChatHistory(messages);
+ 		const collector = new Collector(onProgress);
++		let inputTokens = 0;
++		let outputTokens = 0;
++		let thinkingTokens = 0;
++		let cachedTokens = 0;
+ 
+ 		const { functionCalls = [] } = await withChat(
+ 			modelPath,
+ 			options.gpuMode ?? 'auto',
+ 			options.signal,
+-			(chat) =>
+-				chat.generateResponse(toChatHistory(messages), {
++			async (chat) => {
++				const beforeMeter = chat.sequence.tokenMeter.getState();
++
++				const response = await chat.generateResponse(history, {
+ 					functions,
+ 					budgets: thoughtTokens === undefined ? undefined : { thoughtTokens },
+ 					maxTokens:
+@@ -57,12 +64,36 @@ export class LlamaCpp extends Provider {
+ 					topK: options.topK,
+ 					signal: options.signal,
+ 					onResponseChunk(chunk) {
+-						if (chunk.type === 'segment') collector.thinking(chunk.text);
+-						else if (chunk.type == null) collector.text(chunk.text);
++						if (chunk.type === 'segment') {
++							if (chunk.segmentType === 'thought') thinkingTokens += chunk.tokens.length;
++							collector.thinking(chunk.text);
++						} else if (chunk.type == null) {
++							collector.text(chunk.text);
++						}
+ 					}
+-				})
++				});
++
++				const meterDiff = chat.sequence.tokenMeter.diff(beforeMeter);
++				const totalGenerated = meterDiff.usedOutputTokens;
++				outputTokens = Math.max(0, totalGenerated - thinkingTokens);
++				inputTokens = Math.max(
++					meterDiff.usedInputTokens,
++					chat.sequence.nextTokenIndex - totalGenerated
++				);
++				cachedTokens = Math.max(0, inputTokens - meterDiff.usedInputTokens);
++
++				return response;
++			}
+ 		);
+ 
++		collector.usage({
++			inputTokens,
++			outputTokens,
++			thinkingTokens,
++			...(cachedTokens > 0 ? { cachedTokens } : {}),
++			totalTokens: inputTokens + outputTokens + thinkingTokens
++		});
++
+ 		functionCalls.forEach((call, index) => {
+ 			collector.toolCall(index, generateToolCallId(), call.functionName);
+ 			collector.toolArguments(index, JSON.stringify(call.params ?? {}));
+diff --git a/src/lib/server/providers/provider.ts b/src/lib/server/providers/provider.ts
+index a801fd3..aa2eefc 100644
+--- a/src/lib/server/providers/provider.ts
++++ b/src/lib/server/providers/provider.ts
+@@ -3,7 +3,10 @@ import {
+ 	reasoningEffortForBudget,
+ 	type ReasoningEffort
+ } from '#lib/constants';
+-import type { LlamaGpuMode } from '#lib/types';
++import { createLogger } from '#lib/server/logging';
++import type { LlamaGpuMode, LogFields, TokenUsage } from '#lib/types';
++
++export type { TokenUsage };
+ 
+ export type ProviderChatOptions = {
+ 	temperature?: number;
+@@ -54,10 +57,75 @@ export type ProviderReply = {
+ 	content: string | null;
+ 	thinking: string | null;
+ 	toolCalls: ProviderToolCall[];
++	usage?: TokenUsage;
+ };
+ 
+ export type ProviderEffort = Exclude<ReasoningEffort, 'default'>;
+ 
++const USAGE_KEYS = [
++	'inputTokens',
++	'outputTokens',
++	'thinkingTokens',
++	'cachedTokens',
++	'totalTokens'
++] as const satisfies readonly (keyof TokenUsage)[];
++
++const modelCallLog = createLogger('chat');
++
++export function sumTokenUsage(turns: readonly TokenUsage[]): TokenUsage | undefined {
++	if (!turns.length) return undefined;
++
++	const totals: TokenUsage = {};
++	for (const key of USAGE_KEYS) {
++		let sum = 0;
++		let present = false;
++		for (const turn of turns) {
++			const value = turn[key];
++			if (typeof value === 'number') {
++				sum += value;
++				present = true;
++			}
++		}
++		if (present) totals[key] = sum;
++	}
++
++	return Object.keys(totals).length ? totals : undefined;
++}
++
++export function logModelCallUsage({
++	provider,
++	model,
++	purpose,
++	turn,
++	reasoningBudget,
++	latencyMs,
++	usage
++}: {
++	provider: string;
++	model: string;
++	purpose: 'chat' | 'title';
++	turn?: number;
++	reasoningBudget?: number;
++	latencyMs: number;
++	usage?: TokenUsage;
++}): void {
++	const fields: LogFields = {
++		provider,
++		model,
++		purpose,
++		...(turn !== undefined ? { turn } : {}),
++		reasoningBudget: reasoningBudget ?? null,
++		latencyMs
++	};
++	if (usage) {
++		for (const key of USAGE_KEYS) {
++			const value = usage[key];
++			if (typeof value === 'number') fields[key] = value;
++		}
++	}
++	modelCallLog.info('Model call completed', fields);
++}
++
+ export abstract class Provider {
+ 	abstract id: string;
+ 	abstract name: string;
+diff --git a/src/lib/server/providers/stream.ts b/src/lib/server/providers/stream.ts
+index e7c8717..e3095bc 100644
+--- a/src/lib/server/providers/stream.ts
++++ b/src/lib/server/providers/stream.ts
+@@ -1,4 +1,4 @@
+-import type { ProviderProgress, ProviderReply, ProviderToolCall } from './provider';
++import type { ProviderProgress, ProviderReply, ProviderToolCall, TokenUsage } from './provider';
+ 
+ const DONE = '[DONE]';
+ 
+@@ -72,6 +72,7 @@ export class Collector {
+ 	readonly #text = new Part();
+ 	readonly #thinking = new Part();
+ 	readonly #toolCalls = new Map<number, ProviderToolCall>();
++	#usage: TokenUsage | undefined;
+ 
+ 	constructor(onProgress: (progress: ProviderProgress) => void) {
+ 		this.#onProgress = onProgress;
+@@ -116,13 +117,24 @@ export class Collector {
+ 		if (call) call.function.arguments += delta;
+ 	}
+ 
++	usage(next: TokenUsage): void {
++		const merged: TokenUsage = { ...this.#usage };
++		if (typeof next.inputTokens === 'number') merged.inputTokens = next.inputTokens;
++		if (typeof next.outputTokens === 'number') merged.outputTokens = next.outputTokens;
++		if (typeof next.thinkingTokens === 'number') merged.thinkingTokens = next.thinkingTokens;
++		if (typeof next.cachedTokens === 'number') merged.cachedTokens = next.cachedTokens;
++		if (typeof next.totalTokens === 'number') merged.totalTokens = next.totalTokens;
++		if (Object.keys(merged).length > 0) this.#usage = merged;
++	}
++
+ 	finish(): ProviderReply {
+ 		const toolCalls = [...this.#toolCalls].sort(([left], [right]) => left - right);
+ 
+ 		return {
+ 			content: this.#text.finish(),
+ 			thinking: this.#thinking.finish(),
+-			toolCalls: toolCalls.map(([, call]) => call)
++			toolCalls: toolCalls.map(([, call]) => call),
++			...(this.#usage ? { usage: this.#usage } : {})
+ 		};
+ 	}
+ }
+diff --git a/src/lib/server/providers/vertex/vertex.ts b/src/lib/server/providers/vertex/vertex.ts
+index d8b7e82..c82255c 100644
+--- a/src/lib/server/providers/vertex/vertex.ts
++++ b/src/lib/server/providers/vertex/vertex.ts
+@@ -101,12 +101,21 @@ type VertexCandidate = {
+ 	finishMessage?: string;
+ };
+ 
++type VertexUsageMetadata = {
++	promptTokenCount?: number;
++	candidatesTokenCount?: number;
++	thoughtsTokenCount?: number;
++	cachedContentTokenCount?: number;
++	totalTokenCount?: number;
++};
++
+ type VertexStreamChunk = {
+ 	candidates?: VertexCandidate[];
+ 	promptFeedback?: {
+ 		blockReason?: string;
+ 		blockReasonMessage?: string;
+ 	};
++	usageMetadata?: VertexUsageMetadata;
+ 	error?: {
+ 		message?: string;
+ 	};
+@@ -214,6 +223,15 @@ export class VertexAi extends Provider {
+ 				const reason = chunk.promptFeedback.blockReasonMessage ?? chunk.promptFeedback.blockReason;
+ 				throw new Error(`Vertex AI blocked the prompt: ${reason}`);
+ 			}
++			if (chunk.usageMetadata) {
++				collector.usage({
++					inputTokens: chunk.usageMetadata.promptTokenCount,
++					outputTokens: chunk.usageMetadata.candidatesTokenCount,
++					thinkingTokens: chunk.usageMetadata.thoughtsTokenCount,
++					cachedTokens: chunk.usageMetadata.cachedContentTokenCount,
++					totalTokens: chunk.usageMetadata.totalTokenCount
++				});
++			}
+ 
+ 			const candidate = chunk.candidates?.[0];
+ 			if (!candidate) continue;
+diff --git a/src/lib/types/agent.d.ts b/src/lib/types/agent.d.ts
+index af36ac6..6e2a9b4 100644
+--- a/src/lib/types/agent.d.ts
++++ b/src/lib/types/agent.d.ts
+@@ -50,13 +50,24 @@ export interface StoredAgentRun {
+ 	modelId?: string;
+ 	modelTurns?: number;
+ 	toolTurns?: number;
++	contextWindowTokens?: number;
+ 	trace?: AgentTraceItem[];
+ 	toolCalls?: StoredToolCall[];
+ }
+ 
++export interface TokenUsage {
++	inputTokens?: number;
++	outputTokens?: number;
++	thinkingTokens?: number;
++	cachedTokens?: number;
++	totalTokens?: number;
++}
++
+ export interface AssistantMessageMetadata {
+ 	agent?: StoredAgentRun;
+ 	outputs?: AgentOutput[];
++	usage?: TokenUsage;
++	usageByTurn?: TokenUsage[];
+ }
+ 
+ export interface UserMessageMetadata {
+@@ -67,6 +78,8 @@ export type AgentProgressEvent =
+ 	| {
+ 			kind: 'model';
+ 			status: 'started' | 'completed';
++			turn?: number;
++			usage?: TokenUsage;
+ 			requestedTools?: string[];
+ 			trace?: AgentTraceItem;
+ 	  }
+diff --git a/src/lib/types/api.d.ts b/src/lib/types/api.d.ts
+index f2895cf..ebd7ec1 100644
+--- a/src/lib/types/api.d.ts
++++ b/src/lib/types/api.d.ts
+@@ -3,7 +3,7 @@ import type { CustomProviderType } from '#lib/constants/providers';
+ import type { SetupComponentId } from '#lib/constants/setup';
+ import type { ThemeColor, ThemeMode } from '#lib/constants/theme-defaults';
+ import type { ChatContextMode, RetrievalMode } from '#lib/enums';
+-import type { AgentGoal, AgentProgressEvent } from './agent';
++import type { AgentGoal, AgentProgressEvent, TokenUsage } from './agent';
+ import type {
+ 	AssistantProfile,
+ 	Document,
+@@ -498,7 +498,14 @@ export type ApiChatStreamEvent =
+ 	| { type: 'text-reset' }
+ 	| { type: 'goals'; goals: AgentGoal[] }
+ 	| { type: 'title'; title: string }
+-	| { type: 'complete'; modelTurns: number; toolCalls: number; saved: boolean }
++	| {
++			type: 'complete';
++			modelTurns: number;
++			toolCalls: number;
++			saved: boolean;
++			usage?: TokenUsage;
++			usageByTurn?: TokenUsage[];
++	  }
+ 	| { type: 'error'; message: string };
+ 
+ export interface ApiSearchMatch {
+diff --git a/src/routes/(app)/sessions/[id]/messages/+server.ts b/src/routes/(app)/sessions/[id]/messages/+server.ts
+index 3758772..b3e02e1 100644
+--- a/src/routes/(app)/sessions/[id]/messages/+server.ts
++++ b/src/routes/(app)/sessions/[id]/messages/+server.ts
+@@ -194,19 +194,26 @@ export const POST: RequestHandler = async ({ params, request }) => {
+ 		const trace = [...(autoSearch?.trace ?? []), ...result.trace];
+ 		const outputs = [...(autoSearch?.outputs ?? []), ...result.outputs];
+ 		const toolCalls = trace.filter((item) => item.kind === 'tool').length;
++		const usageFields = {
++			...(result.usage ? { usage: result.usage } : {}),
++			...(result.usageByTurn.length ? { usageByTurn: result.usageByTurn } : {})
++		};
+ 		const saved = await persistTurn(result.content, {
+ 			agent: {
+ 				providerId,
+ 				modelId,
+ 				modelTurns: result.modelTurns,
+ 				toolTurns: result.toolTurns,
++				contextWindowTokens: provider.contextWindowTokens,
+ 				trace
+ 			},
+-			...(outputs.length ? { outputs } : {})
++			...(outputs.length ? { outputs } : {}),
++			...usageFields
+ 		});
+ 
+-		send({ type: 'complete', modelTurns: result.modelTurns, toolCalls, saved });
++		send({ type: 'complete', modelTurns: result.modelTurns, toolCalls, saved, ...usageFields });
+ 		log.info('Chat generation completed', {
++			contextWindowTokens: provider.contextWindowTokens,
+ 			durationMs: Date.now() - started,
+ 			model: modelId,
+ 			modelTurns: result.modelTurns,
+-- 
+2.43.0
+

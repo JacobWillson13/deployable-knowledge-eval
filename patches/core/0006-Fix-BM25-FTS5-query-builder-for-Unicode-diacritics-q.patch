@@ -1,0 +1,78 @@
+From 9e3c8e233e3cff222d09f4a04648283a502e868d Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:04:54 -0500
+Subject: [PATCH 6/9] Fix BM25 FTS5 query builder for Unicode diacritics,
+ quoted phrases, and operators
+
+---
+ src/lib/server/rag/search/bm25-search.ts | 53 ++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 3 deletions(-)
+
+diff --git a/src/lib/server/rag/search/bm25-search.ts b/src/lib/server/rag/search/bm25-search.ts
+index b6555c8..0c635a4 100644
+--- a/src/lib/server/rag/search/bm25-search.ts
++++ b/src/lib/server/rag/search/bm25-search.ts
+@@ -15,10 +15,57 @@ export type Bm25SearchOptions = SearchOptionsBase;
+ export type Bm25SearchMatch = ScoredSearchMatch;
+ export type Bm25SearchResult = SearchResult<Bm25SearchMatch>;
+ 
++const FTS_OPERATOR_WORDS = new Set(['OR', 'AND', 'NOT']);
++const TOKEN_PATTERN = /[\p{L}\p{N}]+/gu;
++const QUOTED_OR_UNQUOTED = /"([^"]*)"|([^"]+)/gu;
++
++/**
++ * Builds an FTS5 `MATCH` expression compatible with the table's `porter unicode61` tokenizer.
++ *
++ * - Normalizes to NFC so combining diacritics match precomposed Unicode characters while letting
++ *   SQLite's `unicode61` tokenizer fold Latin accents natively without corrupting Greek or Hangul.
++ * - Preserves `"quoted phrases"` as exact FTS5 phrase clauses and falls back gracefully on
++ *   unmatched quotes.
++ * - Drops uppercase FTS5 Boolean keywords (`OR`, `AND`, `NOT`) from unquoted text and joins all
++ *   clauses with `OR`. Lowercase words (`or`, `and`, `not`) remain literal search terms. Because
++ *   every clause is ORed, `NOT` exclusion semantics are intentionally dropped rather than passed
++ *   through as raw FTS5 syntax.
++ */
+ function buildMatchExpression(query: string): string | null {
+-	const tokens = query.toLowerCase().match(/[a-z0-9]+/g);
+-	if (!tokens?.length) return null;
+-	return tokens.map((token) => `"${token}"`).join(' OR ');
++	const normalized = query.normalize('NFC');
++	const clauses: string[] = [];
++	const seen = new Set<string>();
++
++	const pushClause = (clause: string) => {
++		if (!seen.has(clause)) {
++			seen.add(clause);
++			clauses.push(clause);
++		}
++	};
++
++	for (const match of normalized.matchAll(QUOTED_OR_UNQUOTED)) {
++		const quoted = match[1];
++		const unquoted = match[2];
++
++		if (quoted !== undefined) {
++			const tokens = quoted.toLowerCase().match(TOKEN_PATTERN);
++			if (tokens?.length) {
++				pushClause(`"${tokens.join(' ')}"`);
++			}
++			continue;
++		}
++
++		if (unquoted) {
++			const rawTokens = unquoted.match(TOKEN_PATTERN);
++			if (!rawTokens) continue;
++			for (const raw of rawTokens) {
++				if (FTS_OPERATOR_WORDS.has(raw)) continue;
++				pushClause(`"${raw.toLowerCase()}"`);
++			}
++		}
++	}
++
++	return clauses.length > 0 ? clauses.join(' OR ') : null;
+ }
+ 
+ export async function searchBm25(options: Bm25SearchOptions): Promise<Bm25SearchResult> {
+-- 
+2.43.0
+

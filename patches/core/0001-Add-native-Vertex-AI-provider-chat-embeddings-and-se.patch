@@ -1,0 +1,3676 @@
+From 359b886d63cc0456df36d5e567012a736b58f5ee Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:57:34 -0500
+Subject: [PATCH 1/9] Add native Vertex AI provider (chat, embeddings, and
+ settings UI)
+
+---
+ README.md                                     |  12 +-
+ docs/EMBEDDINGS.md                            |   4 +-
+ package-lock.json                             | 410 ++++++++----
+ package.json                                  |   1 +
+ .../app/dialogs/DialogProvider.svelte         | 302 ++++++++-
+ .../components/app/dialogs/provider-types.ts  |  11 +-
+ .../components/app/icons/VertexAiIcon.svelte  |  19 +
+ src/lib/components/app/icons/index.ts         |   3 +-
+ .../app/settings/SettingsDialog.svelte        |   9 +
+ .../settings/SettingsEmbeddingSection.svelte  | 177 +++++-
+ .../app/settings/SettingsProviders.svelte     |  13 +-
+ src/lib/constants/context-limits.ts           |   1 +
+ src/lib/constants/providers.ts                |  41 +-
+ src/lib/server/agent/runner.ts                |  21 +-
+ src/lib/server/embeddings/registry.ts         |  19 +-
+ src/lib/server/embeddings/vertex.ts           | 376 +++++++++++
+ .../providers/custom-provider-values.ts       |  11 +-
+ src/lib/server/providers/provider.ts          |  10 +-
+ src/lib/server/providers/registry.ts          |   4 +-
+ src/lib/server/providers/stream.ts            |  15 +-
+ src/lib/server/providers/vertex/auth.ts       | 253 ++++++++
+ src/lib/server/providers/vertex/vertex.ts     | 595 ++++++++++++++++++
+ .../server/user-guide/chapters/8. Settings.md |   9 +-
+ src/lib/utils/index.ts                        |   1 +
+ src/lib/utils/provider-base-url.ts            |   5 +-
+ src/lib/utils/vertex-url.ts                   |  69 ++
+ src/routes/(app)/providers/+server.ts         |   2 +-
+ src/routes/(app)/providers/[id]/+server.ts    |  11 +-
+ 28 files changed, 2172 insertions(+), 232 deletions(-)
+ create mode 100644 src/lib/components/app/icons/VertexAiIcon.svelte
+ create mode 100644 src/lib/server/embeddings/vertex.ts
+ create mode 100644 src/lib/server/providers/vertex/auth.ts
+ create mode 100644 src/lib/server/providers/vertex/vertex.ts
+ create mode 100644 src/lib/utils/vertex-url.ts
+
+diff --git a/README.md b/README.md
+index 1602c39..d3ed630 100644
+--- a/README.md
++++ b/README.md
+@@ -2,8 +2,9 @@
+ 
+ Deployable Knowledge is a local-first retrieval-augmented generation workbench built with SvelteKit
+ and Svelte 5. Documents, search, notebooks, and chat all live in one windowed workspace. Chat runs
+-on bundled local models, or on an OpenAI-compatible or Anthropic API if you'd rather. There is a
+-web version and a packaged desktop app, and it is single-user, so there is no login.
++on bundled local models, or on Google Cloud Vertex AI, an OpenAI-compatible API, or Anthropic if
++you'd rather. There is a web version and a packaged desktop app, and it is single-user, so there is
++no login.
+ 
+ ## Features
+ 
+@@ -35,8 +36,9 @@ same way, no matter what it started as.
+ 
+ ### Chat
+ 
+-- Streams from a bundled local model, or an API that speaks OpenAI Chat Completions or Anthropic
+-  Messages. Local models are downloaded from settings, and API providers are added there too.
++- Streams from a bundled local model, or an API that speaks Google Cloud Vertex AI, OpenAI Chat
++  Completions, or Anthropic Messages. Local models are downloaded from settings, and API providers
++  are added there too.
+ - Ask against the active documents, or against the sources collected in a notebook.
+ - The assistant can call tools over several turns: document search, reading a range of chunks,
+   corpus details, goal tracking, and the current date and time.
+@@ -120,7 +122,7 @@ through whatever you touched.
+ | Retrieval           | llama.cpp embeddings, SQLite FTS5 BM25, reranked hybrid   |
+ | Document processing | pdf-parse, Tesseract.js, Sharp, LibreOffice               |
+ | Audio               | FFmpeg, Whisper, WeSpeaker                                |
+-| Model providers     | llama.cpp, OpenAI and Anthropic APIs                      |
++| Model providers     | llama.cpp, Google Cloud Vertex AI, OpenAI and Anthropic   |
+ | Agent tools         | Search, chunk reading, skills, goals                      |
+ 
+ ## Architecture
+diff --git a/docs/EMBEDDINGS.md b/docs/EMBEDDINGS.md
+index 8a3d892..7a3267e 100644
+--- a/docs/EMBEDDINGS.md
++++ b/docs/EMBEDDINGS.md
+@@ -66,8 +66,8 @@ flowchart LR
+ | **WeSpeaker**                   | Tells speakers apart in audio             | `.cache/transformersjs/` |
+ | **Tesseract (English)**         | Reads text in images and scanned pages    | `.cache/tessdata/`       |
+ 
+-Instead of Gemma, chat can use any model from an OpenAI-compatible or Anthropic API. Embeddings
+-can come from an OpenAI-compatible API too.
++Instead of Gemma, chat can use any model from Google Cloud Vertex AI, an OpenAI-compatible API, or
++Anthropic. Embeddings can come from Vertex AI or an OpenAI-compatible API too.
+ 
+ ## What an embedding is
+ 
+diff --git a/package-lock.json b/package-lock.json
+index 7843a4a..cb0dc0f 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -32,6 +32,7 @@
+ 				"drizzle-orm": "^0.45.2",
+ 				"exceljs": "^4.4.0",
+ 				"ffmpeg-static": "^5.3.0",
++				"google-auth-library": "^11.3.4",
+ 				"jsdom": "^30.0.1",
+ 				"markdown-it": "^14.3.2",
+ 				"node-llama-cpp": "^3.19.1",
+@@ -630,6 +631,7 @@
+ 			"cpu": [
+ 				"ppc64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -646,6 +648,7 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -662,6 +665,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -678,6 +682,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -694,6 +699,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -710,6 +716,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -726,6 +733,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -742,6 +750,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -758,6 +767,7 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -774,6 +784,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -790,6 +801,7 @@
+ 			"cpu": [
+ 				"ia32"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -806,6 +818,7 @@
+ 			"cpu": [
+ 				"loong64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -822,6 +835,7 @@
+ 			"cpu": [
+ 				"mips64el"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -838,6 +852,7 @@
+ 			"cpu": [
+ 				"ppc64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -854,6 +869,7 @@
+ 			"cpu": [
+ 				"riscv64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -870,6 +886,7 @@
+ 			"cpu": [
+ 				"s390x"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -886,6 +903,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -902,6 +920,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -918,6 +937,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -934,6 +954,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -950,6 +971,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -966,6 +988,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -982,6 +1005,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -998,6 +1022,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -1014,6 +1039,7 @@
+ 			"cpu": [
+ 				"ia32"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -1030,6 +1056,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -1435,9 +1462,6 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1454,9 +1478,6 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1473,9 +1494,6 @@
+ 			"cpu": [
+ 				"ppc64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1492,9 +1510,6 @@
+ 			"cpu": [
+ 				"riscv64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1511,9 +1526,6 @@
+ 			"cpu": [
+ 				"s390x"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1530,9 +1542,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1549,9 +1558,6 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1568,9 +1574,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "LGPL-3.0-or-later",
+ 			"optional": true,
+ 			"os": [
+@@ -1587,9 +1590,6 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1612,9 +1612,6 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1637,9 +1634,6 @@
+ 			"cpu": [
+ 				"ppc64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1662,9 +1656,6 @@
+ 			"cpu": [
+ 				"riscv64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1687,9 +1678,6 @@
+ 			"cpu": [
+ 				"s390x"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1712,9 +1700,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1737,9 +1722,6 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -1762,9 +1744,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "Apache-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -2235,9 +2214,6 @@
+ 				"arm64",
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2255,9 +2231,6 @@
+ 				"arm",
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2274,9 +2247,6 @@
+ 			"cpu": [
+ 				"riscv64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2293,9 +2263,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2312,9 +2279,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2331,9 +2295,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2350,9 +2311,6 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2757,6 +2715,7 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2773,6 +2732,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2789,6 +2749,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2805,6 +2766,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2821,6 +2783,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2837,6 +2800,7 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2853,9 +2817,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2872,9 +2834,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2891,9 +2851,7 @@
+ 			"cpu": [
+ 				"ppc64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2910,9 +2868,7 @@
+ 			"cpu": [
+ 				"s390x"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2929,9 +2885,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2948,9 +2902,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2967,6 +2919,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2983,6 +2936,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -2999,6 +2953,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -3326,9 +3281,6 @@
+ 				"arm64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -3346,9 +3298,6 @@
+ 				"arm64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -3366,9 +3315,6 @@
+ 				"x64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -3386,9 +3332,6 @@
+ 				"x64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "MIT",
+ 			"optional": true,
+ 			"os": [
+@@ -4889,6 +4832,15 @@
+ 				"require-from-string": "^2.0.2"
+ 			}
+ 		},
++		"node_modules/bignumber.js": {
++			"version": "9.3.1",
++			"resolved": "https://registry.npmjs.org/bignumber.js/-/bignumber.js-9.3.1.tgz",
++			"integrity": "sha512-Ko0uX15oIUS7wJ3Rb30Fs6SkVbLmPBAKdlm7q9+ak9bbIeFf0MwuBsQV6z7+X768/cHsfg+WlysDWJcmthjsjQ==",
++			"license": "MIT",
++			"engines": {
++				"node": "*"
++			}
++		},
+ 		"node_modules/bits-ui": {
+ 			"version": "2.18.1",
+ 			"resolved": "https://registry.npmjs.org/bits-ui/-/bits-ui-2.18.1.tgz",
+@@ -5001,6 +4953,12 @@
+ 				"node": "20 || >=22"
+ 			}
+ 		},
++		"node_modules/buffer-equal-constant-time": {
++			"version": "1.0.1",
++			"resolved": "https://registry.npmjs.org/buffer-equal-constant-time/-/buffer-equal-constant-time-1.0.1.tgz",
++			"integrity": "sha512-zRpUiDwd/xk6ADqPMATG8vc9VPrkck7T07OIx0gnjmJAnHnTVXNQG3vfvWNuiZIkwu9KrKdA1iJKfsfTVxE6NA==",
++			"license": "BSD-3-Clause"
++		},
+ 		"node_modules/buffer-from": {
+ 			"version": "1.1.2",
+ 			"resolved": "https://registry.npmjs.org/buffer-from/-/buffer-from-1.1.2.tgz",
+@@ -5530,6 +5488,15 @@
+ 				"node": ">=4"
+ 			}
+ 		},
++		"node_modules/data-uri-to-buffer": {
++			"version": "4.0.1",
++			"resolved": "https://registry.npmjs.org/data-uri-to-buffer/-/data-uri-to-buffer-4.0.1.tgz",
++			"integrity": "sha512-0R9ikRb668HB7QDxT1vkpuUBtqc53YyAwMwGeUFKRojY/NWKvdZ+9UYtRfGmhqNbRkTSVpMbmyhXipFFv2cb/A==",
++			"license": "MIT",
++			"engines": {
++				"node": ">= 12"
++			}
++		},
+ 		"node_modules/data-urls": {
+ 			"version": "7.0.0",
+ 			"resolved": "https://registry.npmjs.org/data-urls/-/data-urls-7.0.0.tgz",
+@@ -6539,6 +6506,15 @@
+ 				"safe-buffer": "~5.1.0"
+ 			}
+ 		},
++		"node_modules/ecdsa-sig-formatter": {
++			"version": "1.0.11",
++			"resolved": "https://registry.npmjs.org/ecdsa-sig-formatter/-/ecdsa-sig-formatter-1.0.11.tgz",
++			"integrity": "sha512-nagl3RYrbNv6kQkeJIpt6NJZy8twLB/2vtz6yN9Z4vRKHN4/QZJIEbqohALSgwKdnksuY3k5Addp5lg8sVoVcQ==",
++			"license": "Apache-2.0",
++			"dependencies": {
++				"safe-buffer": "^5.0.1"
++			}
++		},
+ 		"node_modules/ejs": {
+ 			"version": "3.1.10",
+ 			"resolved": "https://registry.npmjs.org/ejs/-/ejs-3.1.10.tgz",
+@@ -6854,7 +6830,7 @@
+ 			"version": "0.28.1",
+ 			"resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.1.tgz",
+ 			"integrity": "sha512-HrJrvZv5ayxBzPfwphOoNzkzOIIlifzk0KJrGK2c8R4+LKpMtpYLQeUdjnwjWv/LZlkH2laZk+4w78pi99D4Vw==",
+-			"devOptional": true,
++			"dev": true,
+ 			"hasInstallScript": true,
+ 			"license": "MIT",
+ 			"bin": {
+@@ -7396,6 +7372,12 @@
+ 			"dev": true,
+ 			"license": "Apache-2.0"
+ 		},
++		"node_modules/extend": {
++			"version": "3.0.2",
++			"resolved": "https://registry.npmjs.org/extend/-/extend-3.0.2.tgz",
++			"integrity": "sha512-fjquC59cD7CyW6urNXK0FBufkZcoiGG80wTuPujX590cB5Ttln20E2UB4S/WARVqhXffZl2LNgS+gQdPIIim/g==",
++			"license": "MIT"
++		},
+ 		"node_modules/fast-csv": {
+ 			"version": "5.0.8",
+ 			"resolved": "https://registry.npmjs.org/fast-csv/-/fast-csv-5.0.8.tgz",
+@@ -7465,6 +7447,29 @@
+ 				}
+ 			}
+ 		},
++		"node_modules/fetch-blob": {
++			"version": "3.2.0",
++			"resolved": "https://registry.npmjs.org/fetch-blob/-/fetch-blob-3.2.0.tgz",
++			"integrity": "sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ==",
++			"funding": [
++				{
++					"type": "github",
++					"url": "https://github.com/sponsors/jimmywarting"
++				},
++				{
++					"type": "paypal",
++					"url": "https://paypal.me/jimmywarting"
++				}
++			],
++			"license": "MIT",
++			"dependencies": {
++				"node-domexception": "^1.0.0",
++				"web-streams-polyfill": "^3.0.3"
++			},
++			"engines": {
++				"node": "^12.20 || >= 14.13"
++			}
++		},
+ 		"node_modules/fflate": {
+ 			"version": "0.8.3",
+ 			"resolved": "https://registry.npmjs.org/fflate/-/fflate-0.8.3.tgz",
+@@ -7627,6 +7632,18 @@
+ 				"node": ">= 6"
+ 			}
+ 		},
++		"node_modules/formdata-polyfill": {
++			"version": "4.0.10",
++			"resolved": "https://registry.npmjs.org/formdata-polyfill/-/formdata-polyfill-4.0.10.tgz",
++			"integrity": "sha512-buewHzMvYL29jdeQTVILecSaZKnt/RJWjoZCF5OW60Z67/GmSLBkOFM7qh1PI3zFNtJbaZL5eQu1vLfazOwj4g==",
++			"license": "MIT",
++			"dependencies": {
++				"fetch-blob": "^3.1.2"
++			},
++			"engines": {
++				"node": ">=12.20.0"
++			}
++		},
+ 		"node_modules/fs-constants": {
+ 			"version": "1.0.0",
+ 			"resolved": "https://registry.npmjs.org/fs-constants/-/fs-constants-1.0.0.tgz",
+@@ -7657,6 +7674,7 @@
+ 			"version": "2.3.3",
+ 			"resolved": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",
+ 			"integrity": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
++			"dev": true,
+ 			"hasInstallScript": true,
+ 			"license": "MIT",
+ 			"optional": true,
+@@ -7677,6 +7695,74 @@
+ 				"url": "https://github.com/sponsors/ljharb"
+ 			}
+ 		},
++		"node_modules/gaxios": {
++			"version": "8.3.3",
++			"resolved": "https://registry.npmjs.org/gaxios/-/gaxios-8.3.3.tgz",
++			"integrity": "sha512-zqPbbtW5bAOZ8BRjS7bxj5VG7PBY5PwKRxpku9NplLqAPmYMoXExL1KOdaK5fHvwRETu3bPplLEsFGDdUUlrpw==",
++			"license": "Apache-2.0",
++			"dependencies": {
++				"extend": "^3.0.2",
++				"https-proxy-agent": "^7.0.1",
++				"node-fetch": "^3.3.2"
++			},
++			"engines": {
++				"node": ">=22"
++			}
++		},
++		"node_modules/gaxios/node_modules/agent-base": {
++			"version": "7.1.4",
++			"resolved": "https://registry.npmjs.org/agent-base/-/agent-base-7.1.4.tgz",
++			"integrity": "sha512-MnA+YT8fwfJPgBx3m60MNqakm30XOkyIoH1y6huTQvC0PwZG7ki8NacLBcrPbNoo8vEZy7Jpuk7+jMO+CUovTQ==",
++			"license": "MIT",
++			"engines": {
++				"node": ">= 14"
++			}
++		},
++		"node_modules/gaxios/node_modules/https-proxy-agent": {
++			"version": "7.0.6",
++			"resolved": "https://registry.npmjs.org/https-proxy-agent/-/https-proxy-agent-7.0.6.tgz",
++			"integrity": "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==",
++			"license": "MIT",
++			"dependencies": {
++				"agent-base": "^7.1.2",
++				"debug": "4"
++			},
++			"engines": {
++				"node": ">= 14"
++			}
++		},
++		"node_modules/gaxios/node_modules/node-fetch": {
++			"version": "3.3.2",
++			"resolved": "https://registry.npmjs.org/node-fetch/-/node-fetch-3.3.2.tgz",
++			"integrity": "sha512-dRB78srN/l6gqWulah9SrxeYnxeddIG30+GOqK/9OlLVyLg3HPnr6SqOWTWOXKRwC2eGYCkZ59NNuSgvSrpgOA==",
++			"license": "MIT",
++			"dependencies": {
++				"data-uri-to-buffer": "^4.0.0",
++				"fetch-blob": "^3.1.4",
++				"formdata-polyfill": "^4.0.10"
++			},
++			"engines": {
++				"node": "^12.20.0 || ^14.13.1 || >=16.0.0"
++			},
++			"funding": {
++				"type": "opencollective",
++				"url": "https://opencollective.com/node-fetch"
++			}
++		},
++		"node_modules/gcp-metadata": {
++			"version": "9.2.3",
++			"resolved": "https://registry.npmjs.org/gcp-metadata/-/gcp-metadata-9.2.3.tgz",
++			"integrity": "sha512-d2OI/dJJ3IIaeOz3c9jvr5j5G5beI5fQzbgilNiWhDKGwvJN9o10Qub70NkbF6PNJSUoNKZ77JKYGz0Fs4+9Lg==",
++			"license": "Apache-2.0",
++			"dependencies": {
++				"gaxios": "^8.3.1",
++				"google-logging-utils": "^2.1.0",
++				"json-bigint": "^1.0.0"
++			},
++			"engines": {
++				"node": ">=22"
++			}
++		},
+ 		"node_modules/get-caller-file": {
+ 			"version": "2.0.5",
+ 			"resolved": "https://registry.npmjs.org/get-caller-file/-/get-caller-file-2.0.5.tgz",
+@@ -7859,6 +7945,32 @@
+ 				"url": "https://github.com/sponsors/ljharb"
+ 			}
+ 		},
++		"node_modules/google-auth-library": {
++			"version": "11.3.4",
++			"resolved": "https://registry.npmjs.org/google-auth-library/-/google-auth-library-11.3.4.tgz",
++			"integrity": "sha512-RaYCDoeYIIFTRgH8hesSxqLrmtC2l+DB3cSCS/SN1TPGjI2VpPdJmF3bfRLUn8VvP/4I2Af9fsktw2f9SvVSVg==",
++			"license": "Apache-2.0",
++			"dependencies": {
++				"base64-js": "^1.3.0",
++				"ecdsa-sig-formatter": "^1.0.11",
++				"gaxios": "^8.3.1",
++				"gcp-metadata": "^9.2.1",
++				"google-logging-utils": "^2.1.0",
++				"jws": "^4.0.0"
++			},
++			"engines": {
++				"node": ">=22"
++			}
++		},
++		"node_modules/google-logging-utils": {
++			"version": "2.2.0",
++			"resolved": "https://registry.npmjs.org/google-logging-utils/-/google-logging-utils-2.2.0.tgz",
++			"integrity": "sha512-Q6HuSEyoaxi0AgqUrOYb2gc77fDl4QugRoHpreI8VpW/VzPsoKyxjL8tGKLmZpWlvC1uVBXM85tykoQpCGBF5g==",
++			"license": "Apache-2.0",
++			"engines": {
++				"node": ">=22"
++			}
++		},
+ 		"node_modules/gopd": {
+ 			"version": "1.2.0",
+ 			"resolved": "https://registry.npmjs.org/gopd/-/gopd-1.2.0.tgz",
+@@ -8391,7 +8503,7 @@
+ 			"version": "2.7.0",
+ 			"resolved": "https://registry.npmjs.org/jiti/-/jiti-2.7.0.tgz",
+ 			"integrity": "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==",
+-			"devOptional": true,
++			"dev": true,
+ 			"license": "MIT",
+ 			"bin": {
+ 				"jiti": "lib/jiti-cli.mjs"
+@@ -8531,6 +8643,15 @@
+ 				"node": "^22.14.0 || >=24.0.0"
+ 			}
+ 		},
++		"node_modules/json-bigint": {
++			"version": "1.0.0",
++			"resolved": "https://registry.npmjs.org/json-bigint/-/json-bigint-1.0.0.tgz",
++			"integrity": "sha512-SiPv/8VpZuWbvLSMtTDU8hEfrZWg/mH/nV/b4o0CYbSxu1UIQPLdwKOCIyLQX+VIPO5vrLX3i8qtqFyhdPSUSQ==",
++			"license": "MIT",
++			"dependencies": {
++				"bignumber.js": "^9.0.0"
++			}
++		},
+ 		"node_modules/json-buffer": {
+ 			"version": "3.0.1",
+ 			"resolved": "https://registry.npmjs.org/json-buffer/-/json-buffer-3.0.1.tgz",
+@@ -8619,6 +8740,27 @@
+ 				"safe-buffer": "~5.1.0"
+ 			}
+ 		},
++		"node_modules/jwa": {
++			"version": "2.0.1",
++			"resolved": "https://registry.npmjs.org/jwa/-/jwa-2.0.1.tgz",
++			"integrity": "sha512-hRF04fqJIP8Abbkq5NKGN0Bbr3JxlQ+qhZufXVr0DvujKy93ZCbXZMHDL4EOtodSbCWxOqR8MS1tXA5hwqCXDg==",
++			"license": "MIT",
++			"dependencies": {
++				"buffer-equal-constant-time": "^1.0.1",
++				"ecdsa-sig-formatter": "1.0.11",
++				"safe-buffer": "^5.0.1"
++			}
++		},
++		"node_modules/jws": {
++			"version": "4.0.1",
++			"resolved": "https://registry.npmjs.org/jws/-/jws-4.0.1.tgz",
++			"integrity": "sha512-EKI/M/yqPncGUUh44xz0PxSidXFr/+r0pA70+gIYhjv+et7yxM+s29Y+VGDkovRofQem0fs7Uvf4+YmAdyRduA==",
++			"license": "MIT",
++			"dependencies": {
++				"jwa": "^2.0.1",
++				"safe-buffer": "^5.0.1"
++			}
++		},
+ 		"node_modules/katex": {
+ 			"version": "0.19.1",
+ 			"resolved": "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz",
+@@ -8918,9 +9060,6 @@
+ 				"arm64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -8942,9 +9081,6 @@
+ 				"arm64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -8966,9 +9102,6 @@
+ 				"x64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"glibc"
+-			],
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -8990,9 +9123,6 @@
+ 				"x64"
+ 			],
+ 			"dev": true,
+-			"libc": [
+-				"musl"
+-			],
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -9544,6 +9674,26 @@
+ 				"semver": "^7.3.5"
+ 			}
+ 		},
++		"node_modules/node-domexception": {
++			"version": "1.0.0",
++			"resolved": "https://registry.npmjs.org/node-domexception/-/node-domexception-1.0.0.tgz",
++			"integrity": "sha512-/jKZoMpw0F8GRwl4/eLROPA3cfcXtLApP0QzLmUT/HuPCZWyB7IY9ZrMeKw2O/nFIqPQB3PVM9aYm0F312AXDQ==",
++			"deprecated": "Use your platform's native DOMException instead",
++			"funding": [
++				{
++					"type": "github",
++					"url": "https://github.com/sponsors/jimmywarting"
++				},
++				{
++					"type": "github",
++					"url": "https://paypal.me/jimmywarting"
++				}
++			],
++			"license": "MIT",
++			"engines": {
++				"node": ">=10.5.0"
++			}
++		},
+ 		"node_modules/node-fetch": {
+ 			"version": "2.7.0",
+ 			"resolved": "https://registry.npmjs.org/node-fetch/-/node-fetch-2.7.0.tgz",
+@@ -12190,7 +12340,7 @@
+ 			"version": "4.22.4",
+ 			"resolved": "https://registry.npmjs.org/tsx/-/tsx-4.22.4.tgz",
+ 			"integrity": "sha512-X8EX+XV4QR5xCsrgxaED954zTDfY8KqlDtskKEL0cHhyS/P8b4IFOvGDQpsC9Q1XnLq915wEfwwY/zzskCtmhg==",
+-			"devOptional": true,
++			"dev": true,
+ 			"license": "MIT",
+ 			"dependencies": {
+ 				"esbuild": "~0.28.0"
+@@ -12517,6 +12667,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12537,6 +12688,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12557,6 +12709,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12577,6 +12730,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12597,6 +12751,7 @@
+ 			"cpu": [
+ 				"arm"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12617,9 +12772,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12640,9 +12793,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12663,9 +12814,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"glibc"
+-			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12686,9 +12835,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
+-			"libc": [
+-				"musl"
+-			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12709,6 +12856,7 @@
+ 			"cpu": [
+ 				"arm64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12729,6 +12877,7 @@
+ 			"cpu": [
+ 				"x64"
+ 			],
++			"dev": true,
+ 			"license": "MPL-2.0",
+ 			"optional": true,
+ 			"os": [
+@@ -12786,6 +12935,15 @@
+ 			"integrity": "sha512-zksaLKM2fVlnB5jQQDqKXXwYHLQUVH9es+5TOOHwGOVJOCeRBCiPjwSg+3tN2AdTCzjgli4jijCH290kXb/zWQ==",
+ 			"license": "Apache-2.0"
+ 		},
++		"node_modules/web-streams-polyfill": {
++			"version": "3.3.3",
++			"resolved": "https://registry.npmjs.org/web-streams-polyfill/-/web-streams-polyfill-3.3.3.tgz",
++			"integrity": "sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==",
++			"license": "MIT",
++			"engines": {
++				"node": ">= 8"
++			}
++		},
+ 		"node_modules/webcrypto-core": {
+ 			"version": "1.9.2",
+ 			"resolved": "https://registry.npmjs.org/webcrypto-core/-/webcrypto-core-1.9.2.tgz",
+diff --git a/package.json b/package.json
+index 6bd5c0e..31542ec 100644
+--- a/package.json
++++ b/package.json
+@@ -82,6 +82,7 @@
+ 		"drizzle-orm": "^0.45.2",
+ 		"exceljs": "^4.4.0",
+ 		"ffmpeg-static": "^5.3.0",
++		"google-auth-library": "^11.3.4",
+ 		"jsdom": "^30.0.1",
+ 		"markdown-it": "^14.3.2",
+ 		"node-llama-cpp": "^3.19.1",
+diff --git a/src/lib/components/app/dialogs/DialogProvider.svelte b/src/lib/components/app/dialogs/DialogProvider.svelte
+index 188bb7f..90fa5b0 100644
+--- a/src/lib/components/app/dialogs/DialogProvider.svelte
++++ b/src/lib/components/app/dialogs/DialogProvider.svelte
+@@ -1,20 +1,36 @@
+ <script lang="ts">
+ 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
+ 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
++	import Eye from '@lucide/svelte/icons/eye';
++	import EyeOff from '@lucide/svelte/icons/eye-off';
++	import Upload from '@lucide/svelte/icons/upload';
++	import { ActionIcon } from '#lib/components/app/actions';
+ 	import { Button } from '#lib/components/ui/button';
+ 	import { Checkbox } from '#lib/components/ui/checkbox';
+ 	import * as Dialog from '#lib/components/ui/dialog';
+ 	import { Input } from '#lib/components/ui/input';
+ 	import { Label } from '#lib/components/ui/label';
++	import * as Select from '#lib/components/ui/select';
++	import { Textarea } from '#lib/components/ui/textarea';
+ 	import {
+ 		CUSTOM_PROVIDER_TYPES,
++		DEFAULT_VERTEX_LOCATION,
+ 		PROVIDER_NAME_MAX_LENGTH,
++		VERTEX_LOCATION_OPTIONS,
+ 		type CustomProviderType
+ 	} from '#lib/constants';
+ 	import type { ApiCustomProviderInfo, ApiCustomProviderRequest } from '#lib/types';
+-	import { normalizeProviderBaseUrl } from '#lib/utils';
++	import {
++		buildVertexBaseUrl,
++		normalizeProviderBaseUrl,
++		parseVertexBaseUrl,
++		vertexOriginForLocation
++	} from '#lib/utils';
+ 	import { CUSTOM_PROVIDER_TYPE_OPTIONS } from './provider-types';
+ 
++	const OTHER_REGION_SCOPE = 'other-region';
++	const CUSTOM_URL_SCOPE = 'custom-url';
++
+ 	interface Props {
+ 		onOpenChange: (open: boolean) => void;
+ 		onSave: (type: CustomProviderType, value: ApiCustomProviderRequest) => Promise<void> | void;
+@@ -28,12 +44,37 @@
+ 	let type = $state<CustomProviderType>(CUSTOM_PROVIDER_TYPES[0]);
+ 	let name = $state('');
+ 	let baseUrl = $state('');
++	let vertexProject = $state('');
++	let vertexScope = $state<string>(DEFAULT_VERTEX_LOCATION);
++	let vertexCustomRegion = $state('');
+ 	let apiKey = $state('');
++	let showVertexCredentials = $state(false);
++	let loadedCredentialFileName = $state('');
++	let credentialFileInput = $state<HTMLInputElement | null>(null);
+ 	let removeApiKey = $state(false);
+ 	let saving = $state(false);
+ 
+ 	const option = $derived(CUSTOM_PROVIDER_TYPE_OPTIONS[type]);
+-	const resolvedBaseUrl = $derived(normalizeProviderBaseUrl(baseUrl));
++	const isVertex = $derived(type === 'vertex');
++	const isCustomVertexUrl = $derived(isVertex && vertexScope === CUSTOM_URL_SCOPE);
++	const activeVertexLocation = $derived(
++		vertexScope === OTHER_REGION_SCOPE ? vertexCustomRegion.trim().toLowerCase() : vertexScope
++	);
++	const vertexScopeLabel = $derived.by(() => {
++		if (vertexScope === OTHER_REGION_SCOPE) return 'Other region…';
++		if (vertexScope === CUSTOM_URL_SCOPE) return 'Custom endpoint URL…';
++		return (
++			VERTEX_LOCATION_OPTIONS.find((entry) => entry.value === vertexScope)?.label ?? vertexScope
++		);
++	});
++	const resolvedBaseUrl = $derived.by(() => {
++		if (!isVertex || isCustomVertexUrl) return normalizeProviderBaseUrl(baseUrl);
++		return buildVertexBaseUrl(vertexProject, activeVertexLocation);
++	});
++	const vertexPreviewBase = $derived.by(() => {
++		const location = activeVertexLocation || DEFAULT_VERTEX_LOCATION;
++		return `${vertexOriginForLocation(location)}/v1beta1/projects/{project}/locations/${location}`;
++	});
+ 	const submittable = $derived(name.trim() !== '' && resolvedBaseUrl !== null && !saving);
+ 
+ 	$effect(() => {
+@@ -43,16 +84,75 @@
+ 		name = provider?.name ?? '';
+ 		baseUrl = provider?.custom.baseUrl ?? '';
+ 		apiKey = '';
++		showVertexCredentials = false;
++		loadedCredentialFileName = '';
+ 		removeApiKey = false;
++
++		if (provider?.custom.type === 'vertex') {
++			applySavedVertexUrl(provider.custom.baseUrl);
++		} else {
++			resetVertexFields();
++		}
+ 	});
+ 
++	function resetVertexFields(): void {
++		vertexProject = '';
++		vertexScope = DEFAULT_VERTEX_LOCATION;
++		vertexCustomRegion = '';
++	}
++
++	function applySavedVertexUrl(savedUrl: string): void {
++		const parsed = parseVertexBaseUrl(savedUrl);
++		if (parsed.mode === 'custom') {
++			vertexProject = '';
++			vertexScope = CUSTOM_URL_SCOPE;
++			vertexCustomRegion = '';
++			baseUrl = parsed.baseUrl;
++			return;
++		}
++
++		vertexProject = parsed.project;
++		const knownPreset = VERTEX_LOCATION_OPTIONS.some((entry) => entry.value === parsed.location);
++		if (knownPreset) {
++			vertexScope = parsed.location;
++			vertexCustomRegion = '';
++		} else {
++			vertexScope = OTHER_REGION_SCOPE;
++			vertexCustomRegion = parsed.location;
++		}
++	}
++
+ 	function chooseType(value: CustomProviderType): void {
+ 		type = value;
+-		name = '';
++		name = value === 'vertex' ? 'Vertex AI (US)' : '';
+ 		baseUrl = '';
++		apiKey = '';
++		showVertexCredentials = false;
++		loadedCredentialFileName = '';
++		resetVertexFields();
+ 		step = 'details';
+ 	}
+ 
++	function credentialPlaceholder(): string {
++		if (provider?.custom.hasApiKey) {
++			return isVertex
++				? 'Leave blank to keep saved credentials'
++				: 'Leave blank to keep the saved key';
++		}
++		if (isVertex) return 'Leave blank for Application Default Credentials (gcloud)';
++		return 'Optional';
++	}
++
++	async function handleCredentialFileChange(event: Event): Promise<void> {
++		const input = event.currentTarget as HTMLInputElement;
++		const file = input.files?.[0];
++		if (!file) return;
++		apiKey = (await file.text()).trim();
++		loadedCredentialFileName = file.name;
++		removeApiKey = false;
++		input.value = '';
++	}
++
+ 	function submittedApiKey(): string | null {
+ 		if (removeApiKey) return '';
+ 		const key = apiKey.trim();
+@@ -62,10 +162,14 @@
+ 
+ 	async function submit(event: SubmitEvent): Promise<void> {
+ 		event.preventDefault();
+-		if (!submittable) return;
++		if (!submittable || !resolvedBaseUrl) return;
+ 		saving = true;
+ 		try {
+-			await onSave(type, { name: name.trim(), baseUrl, apiKey: submittedApiKey() });
++			await onSave(type, {
++				name: name.trim(),
++				baseUrl: resolvedBaseUrl,
++				apiKey: submittedApiKey()
++			});
+ 		} finally {
+ 			saving = false;
+ 		}
+@@ -120,44 +224,174 @@
+ 						bind:value={name}
+ 						id="provider-name"
+ 						maxlength={PROVIDER_NAME_MAX_LENGTH}
+-						placeholder="My provider"
++						placeholder={isVertex ? 'Vertex AI (US)' : 'My provider'}
+ 						required
+ 					/>
+ 				</div>
+-				<div class="grid gap-2">
+-					<Label for="provider-base-url">Base URL</Label>
+-					<Input
+-						bind:value={baseUrl}
+-						id="provider-base-url"
+-						placeholder={option.baseUrlPlaceholder}
+-						required
+-						type="url"
+-					/>
+-					<p class="m-0 text-xs break-all text-muted-foreground">
+-						{#if resolvedBaseUrl}
+-							Chat requests go to {resolvedBaseUrl}{option.requestPath}.
+-						{:else}
+-							Chat requests go to this address followed by {option.requestPath}.
++
++				{#if isVertex}
++					<div class="grid gap-2">
++						<Label for="provider-vertex-location">Endpoint location</Label>
++						<Select.Root
++							onValueChange={(value) => (vertexScope = value)}
++							type="single"
++							value={vertexScope}
++						>
++							<Select.Trigger class="w-full" id="provider-vertex-location">
++								<span class="truncate">{vertexScopeLabel}</span>
++							</Select.Trigger>
++							<Select.Content>
++								{#each VERTEX_LOCATION_OPTIONS as entry (entry.value)}
++									<Select.Item label={entry.label} value={entry.value} />
++								{/each}
++								<Select.Item label="Other region…" value={OTHER_REGION_SCOPE} />
++								<Select.Item label="Custom endpoint URL…" value={CUSTOM_URL_SCOPE} />
++							</Select.Content>
++						</Select.Root>
++					</div>
++
++					{#if isCustomVertexUrl}
++						<div class="grid gap-2">
++							<Label for="provider-base-url">Base URL</Label>
++							<Input
++								bind:value={baseUrl}
++								id="provider-base-url"
++								placeholder={option.baseUrlPlaceholder}
++								required
++								type="url"
++							/>
++							<p class="m-0 text-xs break-all text-muted-foreground">
++								{#if resolvedBaseUrl}
++									Chat requests go to {resolvedBaseUrl}{option.requestPath}.
++								{:else}
++									Chat requests go to this address followed by {option.requestPath}.
++								{/if}
++							</p>
++						</div>
++					{:else}
++						{#if vertexScope === OTHER_REGION_SCOPE}
++							<div class="grid gap-2">
++								<Label for="provider-vertex-region">Region</Label>
++								<Input
++									bind:value={vertexCustomRegion}
++									id="provider-vertex-region"
++									placeholder="northamerica-northeast1"
++									required
++									spellcheck="false"
++								/>
++							</div>
+ 						{/if}
+-					</p>
+-				</div>
++						<div class="grid gap-2">
++							<Label for="provider-vertex-project">GCP project ID</Label>
++							<Input
++								bind:value={vertexProject}
++								id="provider-vertex-project"
++								placeholder="my-gcp-project"
++								required
++								spellcheck="false"
++							/>
++							<p class="m-0 text-xs break-all text-muted-foreground">
++								{#if resolvedBaseUrl}
++									Chat requests go to {resolvedBaseUrl}{option.requestPath}.
++								{:else}
++									Routes to {vertexPreviewBase}{option.requestPath}.
++								{/if}
++							</p>
++						</div>
++					{/if}
++				{:else}
++					<div class="grid gap-2">
++						<Label for="provider-base-url">Base URL</Label>
++						<Input
++							bind:value={baseUrl}
++							id="provider-base-url"
++							placeholder={option.baseUrlPlaceholder}
++							required
++							type="url"
++						/>
++						<p class="m-0 text-xs break-all text-muted-foreground">
++							{#if resolvedBaseUrl}
++								Chat requests go to {resolvedBaseUrl}{option.requestPath}.
++							{:else}
++								Chat requests go to this address followed by {option.requestPath}.
++							{/if}
++						</p>
++					</div>
++				{/if}
++
+ 				<div class="grid gap-2">
+-					<Label for="provider-api-key">API key</Label>
+-					<Input
+-						autocomplete="off"
+-						bind:value={apiKey}
+-						disabled={removeApiKey}
+-						id="provider-api-key"
+-						placeholder={provider?.custom.hasApiKey
+-							? 'Leave blank to keep the saved key'
+-							: 'Optional'}
+-						type="password"
+-					/>
++					{#if isVertex}
++						<div class="flex items-center justify-between gap-2">
++							<Label for="provider-api-key">Credentials</Label>
++							<div class="flex items-center gap-1">
++								<input
++									accept=".json,application/json"
++									bind:this={credentialFileInput}
++									class="sr-only"
++									disabled={removeApiKey}
++									onchange={handleCredentialFileChange}
++									type="file"
++								/>
++								<Button
++									disabled={removeApiKey}
++									onclick={() => credentialFileInput?.click()}
++									size="sm"
++									type="button"
++									variant="outline"
++								>
++									<Upload class="size-3.5" />
++									Load JSON file
++								</Button>
++								<ActionIcon
++									class="size-7"
++									label={showVertexCredentials ? 'Hide credentials' : 'Show credentials'}
++									onclick={() => (showVertexCredentials = !showVertexCredentials)}
++								>
++									{#if showVertexCredentials}
++										<EyeOff />
++									{:else}
++										<Eye />
++									{/if}
++								</ActionIcon>
++							</div>
++						</div>
++						<Textarea
++							autocomplete="off"
++							bind:value={apiKey}
++							class={`max-h-36 min-h-20 resize-y font-mono text-xs ${showVertexCredentials ? '' : '[-webkit-text-security:disc]'}`}
++							disabled={removeApiKey}
++							id="provider-api-key"
++							placeholder={credentialPlaceholder()}
++							rows={3}
++							spellcheck="false"
++						/>
++						{#if loadedCredentialFileName}
++							<p class="m-0 text-xs text-muted-foreground">
++								Loaded credentials from {loadedCredentialFileName}.
++							</p>
++						{/if}
++						<p class="m-0 text-xs text-muted-foreground">
++							Uses Google Cloud Application Default Credentials when left blank, or accepts a
++							service account JSON file or Vertex AI API key (AIza...).
++						</p>
++					{:else}
++						<Label for="provider-api-key">API key</Label>
++						<Input
++							autocomplete="off"
++							bind:value={apiKey}
++							disabled={removeApiKey}
++							id="provider-api-key"
++							placeholder={credentialPlaceholder()}
++							type="password"
++						/>
++					{/if}
+ 					{#if provider?.custom.hasApiKey}
+ 						<div class="flex items-center gap-2">
+ 							<Checkbox bind:checked={removeApiKey} id="provider-remove-api-key" />
+ 							<Label class="text-xs font-normal" for="provider-remove-api-key">
+-								Remove the saved key
++								{isVertex
++									? 'Remove saved credentials and use Application Default Credentials'
++									: 'Remove the saved key'}
+ 							</Label>
+ 						</div>
+ 					{/if}
+diff --git a/src/lib/components/app/dialogs/provider-types.ts b/src/lib/components/app/dialogs/provider-types.ts
+index 9a715ee..ebcb67d 100644
+--- a/src/lib/components/app/dialogs/provider-types.ts
++++ b/src/lib/components/app/dialogs/provider-types.ts
+@@ -1,6 +1,6 @@
+ import Cpu from '@lucide/svelte/icons/cpu';
+ import type { Component } from 'svelte';
+-import { AnthropicIcon, OpenAiIcon } from '#lib/components/app/icons';
++import { AnthropicIcon, OpenAiIcon, VertexAiIcon } from '#lib/components/app/icons';
+ import type { CustomProviderType } from '#lib/constants';
+ import type { ApiProviderInfo } from '#lib/types';
+ 
+@@ -15,6 +15,15 @@ export interface CustomProviderTypeOption {
+ }
+ 
+ export const CUSTOM_PROVIDER_TYPE_OPTIONS: Record<CustomProviderType, CustomProviderTypeOption> = {
++	vertex: {
++		baseUrlPlaceholder:
++			'https://aiplatform.us.rep.googleapis.com/v1beta1/projects/my-project/locations/us',
++		description:
++			'Gemini 4, Gemini 3, and Vertex AI publisher models on Google Cloud, including US multi-region and Application Default Credentials.',
++		icon: VertexAiIcon,
++		label: 'Google Cloud Vertex AI',
++		requestPath: '/publishers/google/models/{model}:streamGenerateContent'
++	},
+ 	openai: {
+ 		baseUrlPlaceholder: 'https://api.openai.com/v1',
+ 		description:
+diff --git a/src/lib/components/app/icons/VertexAiIcon.svelte b/src/lib/components/app/icons/VertexAiIcon.svelte
+new file mode 100644
+index 0000000..2b0c6f0
+--- /dev/null
++++ b/src/lib/components/app/icons/VertexAiIcon.svelte
+@@ -0,0 +1,19 @@
++<script lang="ts">
++	let { class: className = '' }: { class?: string } = $props();
++</script>
++
++<svg
++	aria-hidden="true"
++	class={className}
++	fill="none"
++	stroke="currentColor"
++	stroke-linecap="round"
++	stroke-linejoin="round"
++	stroke-width="1.9"
++	viewBox="0 0 24 24"
++	xmlns="http://www.w3.org/2000/svg"
++>
++	<polygon points="12 2.5 20.5 7.4 20.5 16.6 12 21.5 3.5 16.6 3.5 7.4" />
++	<path d="M8 8.5L12 16l4-7.5" />
++	<circle cx="12" cy="16" fill="currentColor" r="1.2" stroke="none" />
++</svg>
+diff --git a/src/lib/components/app/icons/index.ts b/src/lib/components/app/icons/index.ts
+index a2340e9..ba12933 100644
+--- a/src/lib/components/app/icons/index.ts
++++ b/src/lib/components/app/icons/index.ts
+@@ -4,8 +4,9 @@ import AnthropicIcon from './AnthropicIcon.svelte';
+ import GemmaIcon from './GemmaIcon.svelte';
+ import NomicIcon from './NomicIcon.svelte';
+ import OpenAiIcon from './OpenAiIcon.svelte';
++import VertexAiIcon from './VertexAiIcon.svelte';
+ 
+-export { AnthropicIcon, GemmaIcon, NomicIcon, OpenAiIcon };
++export { AnthropicIcon, GemmaIcon, NomicIcon, OpenAiIcon, VertexAiIcon };
+ 
+ export const MODEL_ICONS: Record<ModelIconId, Component<{ class?: string }>> = {
+ 	gemma: GemmaIcon,
+diff --git a/src/lib/components/app/settings/SettingsDialog.svelte b/src/lib/components/app/settings/SettingsDialog.svelte
+index 3a9c057..e7dfd6b 100644
+--- a/src/lib/components/app/settings/SettingsDialog.svelte
++++ b/src/lib/components/app/settings/SettingsDialog.svelte
+@@ -113,6 +113,12 @@
+ 				'dedicated gpu',
+ 				'runtime',
+ 				'openai-compatible providers',
++				'vertex ai',
++				'google cloud',
++				'gcp',
++				'gemini',
++				'multi-region',
++				'adc',
+ 				'base url',
+ 				'api keys'
+ 			]
+@@ -128,6 +134,9 @@
+ 				'vectors',
+ 				're-embed',
+ 				'nomic',
++				'vertex ai',
++				'gemini-embedding-2',
++				'gemini-embedding-001',
+ 				'gguf',
+ 				'llama.cpp',
+ 				'download',
+diff --git a/src/lib/components/app/settings/SettingsEmbeddingSection.svelte b/src/lib/components/app/settings/SettingsEmbeddingSection.svelte
+index 52ad0ff..780a056 100644
+--- a/src/lib/components/app/settings/SettingsEmbeddingSection.svelte
++++ b/src/lib/components/app/settings/SettingsEmbeddingSection.svelte
+@@ -7,6 +7,7 @@
+ 	import { DialogConfirmation } from '#lib/components/app/dialogs';
+ 	import { Button } from '#lib/components/ui/button';
+ 	import * as ButtonGroup from '#lib/components/ui/button-group';
++	import { Input } from '#lib/components/ui/input';
+ 	import { Label } from '#lib/components/ui/label';
+ 	import * as Select from '#lib/components/ui/select';
+ 	import { Skeleton } from '#lib/components/ui/skeleton';
+@@ -14,9 +15,10 @@
+ 		EMBEDDING_DEVICES,
+ 		LOCAL_EMBEDDING_MODELS,
+ 		LOCAL_MODEL_PROVIDER_ID,
++		VERTEX_EMBEDDING_MODELS,
+ 		type EmbeddingDevice
+ 	} from '#lib/constants';
+-	import { embeddingStore } from '#lib/stores';
++	import { embeddingStore, settingsStore } from '#lib/stores';
+ 	import type { ApiEmbeddingStatus, EmbeddingBackend, EmbeddingSettings } from '#lib/types';
+ 	import { catalogModelCard } from './local-model-catalog';
+ 	import SettingsFieldGroup from './SettingsFieldGroup.svelte';
+@@ -40,19 +42,33 @@
+ 
+ 	let pendingDelete = $state<string | null>(null);
+ 	let pendingSwitch = $state<Pick<EmbeddingSettings, 'provider' | 'model'> | null>(null);
++	let draftProviderId = $state<string>(LOCAL_MODEL_PROVIDER_ID);
++	let customRemoteModel = $state('');
+ 
+ 	const status = $derived(embeddingStore.status);
+-	const providerId = $derived(status?.settings.provider ?? LOCAL_MODEL_PROVIDER_ID);
+-	const isLocal = $derived(providerId === LOCAL_MODEL_PROVIDER_ID);
+-	const selectedModel = $derived(status?.settings.model ?? '');
++	const activeProviderId = $derived(status?.settings.provider ?? LOCAL_MODEL_PROVIDER_ID);
++	const isLocal = $derived(draftProviderId === LOCAL_MODEL_PROVIDER_ID);
++	const selectedModel = $derived(
++		draftProviderId === activeProviderId ? (status?.settings.model ?? '') : ''
++	);
++	const draftProviderGroup = $derived(
++		settingsStore.providerModelGroups.find(({ id }) => id === draftProviderId) ?? null
++	);
++	const isDraftVertex = $derived(draftProviderGroup?.custom?.type === 'vertex');
++	const remotePresets = $derived(
++		isDraftVertex ? [...VERTEX_EMBEDDING_MODELS] : embeddingStore.remoteModels
++	);
+ 	const modelOptions = $derived(
+ 		isLocal
+ 			? LOCAL_EMBEDDING_MODELS.map(({ fileName, name }) => ({ value: fileName, label: name }))
+-			: embeddingStore.remoteModels.map((model) => ({ value: model, label: model }))
++			: remotePresets.map((model) => ({ value: model, label: model }))
+ 	);
+ 	const modelLabel = $derived(
+ 		modelOptions.find(({ value }) => value === selectedModel)?.label ?? selectedModel
+ 	);
++	const draftProviderLabel = $derived(
++		status?.providers.find(({ id }) => id === draftProviderId)?.name ?? draftProviderId
++	);
+ 	const switchLabel = $derived(
+ 		LOCAL_EMBEDDING_MODELS.find(({ fileName }) => fileName === pendingSwitch?.model)?.name ??
+ 			pendingSwitch?.model
+@@ -74,22 +90,50 @@
+ 		return `${runtimeLine(current)} ${current.pendingChunks.toLocaleString()} chunks waiting to be re-embedded.`;
+ 	}
+ 
++	function selectDraftProvider(nextId: string): void {
++		if (draftProviderId === nextId) return;
++		draftProviderId = nextId;
++		customRemoteModel = '';
++		if (nextId === LOCAL_MODEL_PROVIDER_ID) {
++			const fallback =
++				status?.settings.provider === LOCAL_MODEL_PROVIDER_ID
++					? status.settings.model
++					: LOCAL_EMBEDDING_MODELS[0].fileName;
++			requestSwitch(LOCAL_MODEL_PROVIDER_ID, fallback);
++		}
++	}
++
+ 	function requestSwitch(provider: string, model: string): void {
+-		if (status?.settings.provider === provider && status.settings.model === model) return;
+-		pendingSwitch = { provider, model };
++		const trimmed = model.trim();
++		if (!trimmed) return;
++		if (status?.settings.provider === provider && status.settings.model === trimmed) return;
++		pendingSwitch = { provider, model: trimmed };
+ 	}
+ 
+ 	async function confirmSwitch(): Promise<void> {
+ 		if (!pendingSwitch) return;
+ 		await embeddingStore.update(pendingSwitch);
++		draftProviderId = pendingSwitch.provider;
++		customRemoteModel = '';
+ 		pendingSwitch = null;
+ 	}
+ 
+ 	$effect(() => {
+-		if (!isLocal) void embeddingStore.loadRemoteModels(providerId);
++		if (!status) return;
++		const exists = status.providers.some(({ id }) => id === draftProviderId);
++		if (!exists) draftProviderId = status.settings.provider;
+ 	});
+ 
+-	onMount(() => void embeddingStore.refresh());
++	$effect(() => {
++		if (!isLocal && !isDraftVertex) void embeddingStore.loadRemoteModels(draftProviderId);
++	});
++
++	onMount(async () => {
++		await embeddingStore.refresh();
++		if (embeddingStore.status) {
++			draftProviderId = embeddingStore.status.settings.provider;
++		}
++	});
+ </script>
+ 
+ {#if status}
+@@ -126,29 +170,102 @@
+ 			title="Embedding model"
+ 			hint="Changing the model re-embeds existing documents in the background."
+ 		>
+-			<div class="grid items-start gap-4 @2xl:grid-cols-2">
+-				<div class="grid gap-2">
+-					<Label for="settings-embedding-model">Model</Label>
+-					<Select.Root
+-						disabled={embeddingStore.saving || modelOptions.length === 0}
+-						onValueChange={(model) => requestSwitch(providerId, model)}
+-						type="single"
+-						value={selectedModel}
+-					>
+-						<Select.Trigger class="w-full" id="settings-embedding-model">
+-							<span class="truncate">{modelLabel || 'Choose a model'}</span>
+-						</Select.Trigger>
+-						<Select.Content>
+-							{#each modelOptions as option (option.value)}
+-								<Select.Item label={option.label} value={option.value} />
+-							{/each}
+-						</Select.Content>
+-					</Select.Root>
++			{#if status.providers.length > 1}
++				<div class="grid items-start gap-4 @2xl:grid-cols-2">
++					<div class="grid gap-2">
++						<Label for="settings-embedding-provider">Provider</Label>
++						<Select.Root
++							disabled={embeddingStore.saving}
++							onValueChange={selectDraftProvider}
++							type="single"
++							value={draftProviderId}
++						>
++							<Select.Trigger class="w-full" id="settings-embedding-provider">
++								<span class="truncate">{draftProviderLabel}</span>
++							</Select.Trigger>
++							<Select.Content>
++								{#each status.providers as provider (provider.id)}
++									<Select.Item label={provider.name} value={provider.id} />
++								{/each}
++							</Select.Content>
++						</Select.Root>
++					</div>
++					<div class="grid gap-2">
++						<Label for="settings-embedding-model">Model</Label>
++						<Select.Root
++							disabled={embeddingStore.saving || modelOptions.length === 0}
++							onValueChange={(model) => requestSwitch(draftProviderId, model)}
++							type="single"
++							value={selectedModel}
++						>
++							<Select.Trigger class="w-full" id="settings-embedding-model">
++								<span class="truncate">{modelLabel || 'Choose a model'}</span>
++							</Select.Trigger>
++							<Select.Content>
++								{#each modelOptions as option (option.value)}
++									<Select.Item label={option.label} value={option.value} />
++								{/each}
++							</Select.Content>
++						</Select.Root>
++					</div>
++				</div>
++			{:else}
++				<div class="grid items-start gap-4 @2xl:grid-cols-2">
++					<div class="grid gap-2">
++						<Label for="settings-embedding-model">Model</Label>
++						<Select.Root
++							disabled={embeddingStore.saving || modelOptions.length === 0}
++							onValueChange={(model) => requestSwitch(draftProviderId, model)}
++							type="single"
++							value={selectedModel}
++						>
++							<Select.Trigger class="w-full" id="settings-embedding-model">
++								<span class="truncate">{modelLabel || 'Choose a model'}</span>
++							</Select.Trigger>
++							<Select.Content>
++								{#each modelOptions as option (option.value)}
++									<Select.Item label={option.label} value={option.value} />
++								{/each}
++							</Select.Content>
++						</Select.Root>
++					</div>
++					{#if isLocal}
++						<SettingsVulkanDeviceField />
++					{/if}
+ 				</div>
+-				{#if isLocal}
++			{/if}
++
++			{#if !isLocal}
++				<form
++					class="flex items-end gap-2"
++					onsubmit={(event) => {
++						event.preventDefault();
++						requestSwitch(draftProviderId, customRemoteModel);
++					}}
++				>
++					<div class="grid flex-1 gap-2">
++						<Label for="settings-embedding-custom-model">Custom embedding model ID</Label>
++						<Input
++							bind:value={customRemoteModel}
++							disabled={embeddingStore.saving}
++							id="settings-embedding-custom-model"
++							placeholder={isDraftVertex ? 'gemini-embedding-2' : 'text-embedding-3-small'}
++							spellcheck="false"
++						/>
++					</div>
++					<Button
++						disabled={embeddingStore.saving || customRemoteModel.trim() === ''}
++						type="submit"
++						variant="outline"
++					>
++						Use model
++					</Button>
++				</form>
++			{:else if status.providers.length > 1}
++				<div class="grid items-start gap-4 @2xl:grid-cols-2">
+ 					<SettingsVulkanDeviceField />
+-				{/if}
+-			</div>
++				</div>
++			{/if}
+ 
+ 			{#if isLocal}
+ 				<div class="grid gap-2">
+diff --git a/src/lib/components/app/settings/SettingsProviders.svelte b/src/lib/components/app/settings/SettingsProviders.svelte
+index 337a80e..32fb1cd 100644
+--- a/src/lib/components/app/settings/SettingsProviders.svelte
++++ b/src/lib/components/app/settings/SettingsProviders.svelte
+@@ -37,6 +37,15 @@
+ 		editorOpen = true;
+ 	}
+ 
++	function credentialSummary(provider: ApiCustomProviderInfo): string {
++		if (provider.custom.type === 'vertex') {
++			return provider.custom.hasApiKey
++				? 'Custom credentials saved'
++				: 'Application Default Credentials';
++		}
++		return provider.custom.hasApiKey ? 'API key saved' : 'No API key';
++	}
++
+ 	function modelSummary({ failure, loading, models }: ApiProviderModelGroup): string {
+ 		if (loading) return 'Loading models';
+ 		if (failure) return 'Could not list models';
+@@ -75,7 +84,7 @@
+ <SettingsFieldGroup
+ 	icon={Plug}
+ 	title="Providers"
+-	hint="Connect OpenAI, Anthropic, or compatible APIs to use their models in the model picker."
++	hint="Connect Google Cloud Vertex AI, OpenAI, Anthropic, or compatible APIs to use their models in the model picker."
+ >
+ 	{#if providers.length}
+ 		<ul class="m-0 grid list-none gap-2 p-0">
+@@ -98,7 +107,7 @@
+ 						<span class="truncate text-xs text-muted-foreground">{provider.custom.baseUrl}</span>
+ 						<span class="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+ 							<span>{kind.label}</span>
+-							<span>{provider.custom.hasApiKey ? 'API key saved' : 'No API key'}</span>
++							<span>{credentialSummary(provider)}</span>
+ 							<span>{modelSummary(provider)}</span>
+ 						</span>
+ 					</div>
+diff --git a/src/lib/constants/context-limits.ts b/src/lib/constants/context-limits.ts
+index 38ada1f..8e90e6e 100644
+--- a/src/lib/constants/context-limits.ts
++++ b/src/lib/constants/context-limits.ts
+@@ -4,3 +4,4 @@ export const NOTEBOOK_SOURCE_CONTEXT_CHARACTER_LIMIT = 20_000;
+ export const ESTIMATED_CHARACTERS_PER_TOKEN = 3.2;
+ 
+ export const CONTEXT_WINDOW_TOKENS_MAX = 32_768;
++export const VERTEX_CONTEXT_WINDOW_TOKENS = 1_000_000;
+diff --git a/src/lib/constants/providers.ts b/src/lib/constants/providers.ts
+index d438adf..d764503 100644
+--- a/src/lib/constants/providers.ts
++++ b/src/lib/constants/providers.ts
+@@ -1,5 +1,44 @@
+-export const CUSTOM_PROVIDER_TYPES = ['openai', 'anthropic'] as const;
++export const CUSTOM_PROVIDER_TYPES = ['openai', 'anthropic', 'vertex'] as const;
+ 
+ export type CustomProviderType = (typeof CUSTOM_PROVIDER_TYPES)[number];
+ 
+ export const PROVIDER_NAME_MAX_LENGTH = 80;
++
++export const DEFAULT_VERTEX_LOCATION = 'us';
++
++/** Default output dimensionality requested for Vertex AI embeddings. */
++export const VERTEX_EMBEDDING_DIMENSIONS = 1_536;
++
++export interface VertexLocationOption {
++	label: string;
++	value: string;
++}
++
++export const VERTEX_LOCATION_OPTIONS: readonly VertexLocationOption[] = [
++	{ value: 'us', label: 'United States — Multi-region (us)' },
++	{ value: 'global', label: 'Global (global)' },
++	{ value: 'eu', label: 'European Union — Multi-region (eu)' },
++	{ value: 'us-central1', label: 'Iowa (us-central1)' },
++	{ value: 'us-east1', label: 'South Carolina (us-east1)' },
++	{ value: 'us-east4', label: 'Northern Virginia (us-east4)' },
++	{ value: 'us-east5', label: 'Columbus (us-east5)' },
++	{ value: 'us-south1', label: 'Dallas (us-south1)' },
++	{ value: 'us-west1', label: 'Oregon (us-west1)' },
++	{ value: 'us-west4', label: 'Las Vegas (us-west4)' }
++];
++
++export const VERTEX_CHAT_MODELS: readonly string[] = [
++	'gemini-4-carbon',
++	'gemini-4-argon',
++	'gemini-4-hydrogen',
++	'gemini-4-neon',
++	'gemini-3.5-flash',
++	'gemini-3.8-flash'
++];
++
++export const VERTEX_EMBEDDING_MODELS: readonly string[] = [
++	'gemini-embedding-2',
++	'gemini-embedding-2-preview',
++	'gemini-embedding-001',
++	'text-embedding-005'
++];
+diff --git a/src/lib/server/agent/runner.ts b/src/lib/server/agent/runner.ts
+index e95e087..ea9e725 100644
+--- a/src/lib/server/agent/runner.ts
++++ b/src/lib/server/agent/runner.ts
+@@ -71,7 +71,7 @@ export async function runAgent({
+ 	const transcript = [...messages];
+ 	const definitions = toolRegistry.definitions(toolNames);
+ 	const maxTurns = clampAgentMaxTurns(maxToolTurns);
+-	const budgetChars = transcriptBudgetChars(chatOptions);
++	const budgetChars = transcriptBudgetChars(chatOptions, provider.contextWindowTokens);
+ 	const compactExemptTools = toolRegistry.compactExemptIds();
+ 	const nudgeGoals = createGoalNudger();
+ 	const outputs = new Map<string, AgentOutput>();
+@@ -283,21 +283,24 @@ const KEEP_RECENT_TOOL_RESULTS = 2;
+ const MIN_COMPACT_BUDGET_CHARS = 24_000;
+ const COMPACT_SKIP_UNDER_CHARS = 320;
+ 
+-function transcriptBudgetChars(options: ProviderChatOptions): number {
++function transcriptBudgetChars(
++	options: ProviderChatOptions,
++	contextWindowTokens = CONTEXT_WINDOW_TOKENS_MAX
++): number {
+ 	const reservedTokens =
+ 		(options.maxTokens ?? DEFAULT_ASSISTANT_CONFIG.maxTokens) +
+ 		Math.max(0, options.reasoningBudget ?? 0);
+-	const budget =
+-		(CONTEXT_WINDOW_TOKENS_MAX - reservedTokens) * ESTIMATED_CHARACTERS_PER_TOKEN * 0.6;
++	const budget = (contextWindowTokens - reservedTokens) * ESTIMATED_CHARACTERS_PER_TOKEN * 0.6;
+ 	return Math.max(MIN_COMPACT_BUDGET_CHARS, Math.round(budget));
+ }
+ 
+ function messageChars(message: ProviderChatMessage): number {
+-	return (
+-		(message.content?.length ?? 0) +
+-		(message.reasoning_content?.length ?? 0) +
+-		(message.tool_calls ? JSON.stringify(message.tool_calls).length : 0)
+-	);
++	const toolCallChars =
++		message.tool_calls?.reduce(
++			(sum, call) => sum + call.function.name.length + call.function.arguments.length,
++			0
++		) ?? 0;
++	return (message.content?.length ?? 0) + (message.reasoning_content?.length ?? 0) + toolCallChars;
+ }
+ 
+ // Replaces the oldest tool results with a stub until the transcript fits,
+diff --git a/src/lib/server/embeddings/registry.ts b/src/lib/server/embeddings/registry.ts
+index a131d93..3bde677 100644
+--- a/src/lib/server/embeddings/registry.ts
++++ b/src/lib/server/embeddings/registry.ts
+@@ -4,24 +4,27 @@ import { CustomProvidersRepository } from '#lib/server/repositories';
+ import { LlamaCppEmbeddingProvider } from './llamacpp';
+ import { OpenAiCompatibleEmbeddingProvider } from './openai-compatible';
+ import type { EmbeddingProvider } from './provider';
++import { VertexAiEmbeddingProvider } from './vertex';
+ 
+ export const localEmbeddingProvider = new LlamaCppEmbeddingProvider();
+ 
+-function servesEmbeddings(record: CustomProviderRecord): boolean {
+-	return record.type !== 'anthropic';
++function toCustomEmbeddingProvider(record: CustomProviderRecord): EmbeddingProvider | null {
++	if (record.type === 'openai') return new OpenAiCompatibleEmbeddingProvider(record);
++	if (record.type === 'vertex') return new VertexAiEmbeddingProvider(record);
++	return null;
+ }
+ 
+ export async function findEmbeddingProvider(id: string): Promise<EmbeddingProvider | null> {
+ 	if (id === LOCAL_MODEL_PROVIDER_ID) return localEmbeddingProvider;
+ 
+ 	const record = await CustomProvidersRepository.find(id);
+-	return record && servesEmbeddings(record) ? new OpenAiCompatibleEmbeddingProvider(record) : null;
++	return record ? toCustomEmbeddingProvider(record) : null;
+ }
+ 
+ export async function listEmbeddingProviders(): Promise<EmbeddingProvider[]> {
+-	const custom = (await CustomProvidersRepository.list()).filter(servesEmbeddings);
+-	return [
+-		localEmbeddingProvider,
+-		...custom.map((record) => new OpenAiCompatibleEmbeddingProvider(record))
+-	];
++	const custom = (await CustomProvidersRepository.list()).flatMap((record) => {
++		const provider = toCustomEmbeddingProvider(record);
++		return provider ? [provider] : [];
++	});
++	return [localEmbeddingProvider, ...custom];
+ }
+diff --git a/src/lib/server/embeddings/vertex.ts b/src/lib/server/embeddings/vertex.ts
+new file mode 100644
+index 0000000..57e3bbc
+--- /dev/null
++++ b/src/lib/server/embeddings/vertex.ts
+@@ -0,0 +1,376 @@
++import { setTimeout as delay } from 'node:timers/promises';
++import { VERTEX_EMBEDDING_DIMENSIONS, type EmbeddingTask } from '#lib/constants';
++import type { CustomProviderRecord } from '#lib/server/database/schema';
++import { createLogger } from '#lib/server/logging';
++import { resolveVertexHeaders, resolveVertexModelPath } from '#lib/server/providers/vertex/auth';
++import { EmbeddingProvider, normalizeVector } from './provider';
++
++const log = createLogger('embedding');
++
++/** Default concurrent workers for per-text `:embedContent` requests (e.g. gemini-embedding-2). */
++const EMBED_CONCURRENCY = 6;
++const EMBED_REQUEST_TIMEOUT_MS = 60_000;
++const MAX_RETRIES = 5;
++const INITIAL_BACKOFF_MS = 600;
++const MAX_BACKOFF_MS = 12_000;
++const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
++
++/** Conservative sub-batch caps under Vertex `:predict` limits (250 instances, 20,000 tokens). */
++const MAX_PREDICT_INSTANCES = 200;
++const MAX_PREDICT_ESTIMATED_TOKENS = 16_000;
++const ESTIMATED_CHARS_PER_EMBED_TOKEN = 3;
++
++type VertexPredictResponse = {
++	predictions?: {
++		embeddings?: {
++			values?: number[];
++			statistics?: {
++				token_count?: number;
++				tokenCount?: number;
++			};
++		};
++	}[];
++};
++
++type VertexEmbedContentResponse = {
++	embedding?: {
++		values?: number[];
++		statistics?: {
++			token_count?: number;
++			tokenCount?: number;
++		};
++	};
++	usageMetadata?: {
++		promptTokenCount?: number;
++		totalTokenCount?: number;
++	};
++};
++
++const PREDICT_TASK_TYPES: Record<EmbeddingTask, string> = {
++	search_document: 'RETRIEVAL_DOCUMENT',
++	search_query: 'RETRIEVAL_QUERY'
++};
++
++export class VertexAiEmbeddingProvider extends EmbeddingProvider {
++	override id: string;
++	override name: string;
++	readonly #baseUrl: string;
++	readonly #apiKey: string;
++
++	constructor(record: CustomProviderRecord) {
++		super();
++		this.id = record.id;
++		this.name = record.name;
++		this.#baseUrl = record.baseUrl;
++		this.#apiKey = record.apiKey;
++	}
++
++	override async embed(
++		texts: string[],
++		task: EmbeddingTask,
++		model: string
++	): Promise<Float32Array[]> {
++		if (texts.length === 0) return [];
++
++		const started = Date.now();
++		const characters = texts.reduce((sum, text) => sum + text.length, 0);
++		const modelPath = resolveVertexModelPath(this.#baseUrl, model);
++		const bareModel = (model.split('/').pop() ?? model).toLowerCase();
++		const result = usesEmbedContentEndpoint(bareModel)
++			? await this.#embedContentBatch(modelPath, texts, task)
++			: await this.#predictBatch(modelPath, bareModel, texts, task);
++
++		log.info('Vertex embedding batch completed', {
++			provider: this.id,
++			model: bareModel,
++			task,
++			chunks: texts.length,
++			...(result.tokens !== null ? { inputTokens: result.tokens } : { characters }),
++			durationMs: Date.now() - started
++		});
++
++		return result.vectors;
++	}
++
++	async #embedContentBatch(
++		modelPath: string,
++		texts: string[],
++		task: EmbeddingTask
++	): Promise<{ vectors: Float32Array[]; tokens: number | null }> {
++		const embedUrl = `${modelPath}:embedContent`;
++		const vectors = new Array<Float32Array>(texts.length);
++		const batchAbort = new AbortController();
++		let nextIndex = 0;
++		let totalTokens = 0;
++		let allHaveTokens = true;
++		let expectedDim: number | null = null;
++
++		const worker = async (): Promise<void> => {
++			while (!batchAbort.signal.aborted && nextIndex < texts.length) {
++				const currentIndex = nextIndex;
++				nextIndex += 1;
++				const formattedText = formatGeminiEmbedding2Input(texts[currentIndex], task);
++
++				try {
++					const response = await this.#postWithRetry(
++						embedUrl,
++						{
++							content: { role: 'user', parts: [{ text: formattedText }] },
++							outputDimensionality: VERTEX_EMBEDDING_DIMENSIONS
++						},
++						batchAbort.signal
++					);
++
++					if (!response.ok) {
++						throw new Error(
++							`${this.name} embeddings failed (${response.status}): ${await response.text()}`
++						);
++					}
++
++					const payload = (await response.json()) as VertexEmbedContentResponse;
++					const vector = validateAndNormalizeVector(
++						this.name,
++						payload.embedding?.values,
++						expectedDim
++					);
++					expectedDim ??= vector.length;
++
++					const tokenCount =
++						payload.usageMetadata?.totalTokenCount ??
++						payload.usageMetadata?.promptTokenCount ??
++						payload.embedding?.statistics?.tokenCount ??
++						payload.embedding?.statistics?.token_count;
++					if (typeof tokenCount === 'number') totalTokens += tokenCount;
++					else allHaveTokens = false;
++
++					vectors[currentIndex] = vector;
++				} catch (error) {
++					if (!batchAbort.signal.aborted) {
++						batchAbort.abort(error);
++					}
++					throw error;
++				}
++			}
++		};
++
++		const workerCount = Math.min(EMBED_CONCURRENCY, texts.length);
++		await Promise.all(Array.from({ length: workerCount }, () => worker()));
++		return { vectors, tokens: allHaveTokens ? totalTokens : null };
++	}
++
++	async #predictBatch(
++		modelPath: string,
++		bareModel: string,
++		texts: string[],
++		task: EmbeddingTask
++	): Promise<{ vectors: Float32Array[]; tokens: number | null }> {
++		const predictUrl = `${modelPath}:predict`;
++		const taskType = PREDICT_TASK_TYPES[task];
++		const batches = splitPredictSubBatches(texts);
++		const vectors: Float32Array[] = [];
++		let totalTokens = 0;
++		let allHaveTokens = true;
++		let expectedDim: number | null = null;
++
++		for (let batchIndex = 0; batchIndex < batches.length; batchIndex += 1) {
++			const batch = batches[batchIndex];
++			const parameters: Record<string, unknown> = { autoTruncate: true };
++			if (bareModel.startsWith('gemini-embedding-')) {
++				parameters.outputDimensionality = VERTEX_EMBEDDING_DIMENSIONS;
++			}
++			const response = await this.#postWithRetry(predictUrl, {
++				instances: batch.map((content) => ({ content, task_type: taskType })),
++				parameters
++			});
++
++			if (!response.ok) {
++				const errorText = await response.text();
++				if (batchIndex === 0 && isPredictMethodUnsupported(response.status, errorText)) {
++					return this.#embedContentBatch(modelPath, texts, task);
++				}
++				throw new Error(`${this.name} embeddings failed (${response.status}): ${errorText}`);
++			}
++
++			const payload = (await response.json()) as VertexPredictResponse;
++			const predictions = payload.predictions ?? [];
++
++			if (predictions.length !== batch.length) {
++				throw new Error(`${this.name} did not return one embedding per input.`);
++			}
++
++			for (const entry of predictions) {
++				const vector = validateAndNormalizeVector(this.name, entry.embeddings?.values, expectedDim);
++				expectedDim ??= vector.length;
++
++				const tokenCount =
++					entry.embeddings?.statistics?.tokenCount ?? entry.embeddings?.statistics?.token_count;
++				if (typeof tokenCount === 'number') totalTokens += tokenCount;
++				else allHaveTokens = false;
++
++				vectors.push(vector);
++			}
++		}
++
++		return { vectors, tokens: allHaveTokens ? totalTokens : null };
++	}
++
++	async #postWithRetry(
++		url: string,
++		body: Record<string, unknown>,
++		batchSignal?: AbortSignal
++	): Promise<Response> {
++		const payload = JSON.stringify(body);
++
++		for (let attempt = 0; ; attempt += 1) {
++			batchSignal?.throwIfAborted();
++			const timeoutSignal = AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS);
++			const requestSignal = batchSignal
++				? AbortSignal.any([batchSignal, timeoutSignal])
++				: timeoutSignal;
++
++			let response: Response;
++			try {
++				const headers = await resolveVertexHeaders(this.#apiKey, url, requestSignal);
++				response = await fetch(url, {
++					method: 'POST',
++					headers,
++					body: payload,
++					redirect: 'error',
++					signal: requestSignal
++				});
++			} catch (cause) {
++				if (batchSignal?.aborted || attempt >= MAX_RETRIES || !isTransientNetworkError(cause)) {
++					throw cause;
++				}
++				await delay(retryDelayMs(attempt, null), undefined, { signal: batchSignal });
++				continue;
++			}
++
++			if (!RETRYABLE_STATUSES.has(response.status) || attempt >= MAX_RETRIES) {
++				return response;
++			}
++
++			await response.body?.cancel();
++			await delay(retryDelayMs(attempt, response.headers.get('retry-after')), undefined, {
++				signal: batchSignal
++			});
++		}
++	}
++}
++
++function splitPredictSubBatches(texts: readonly string[]): string[][] {
++	const batches: string[][] = [];
++	let current: string[] = [];
++	let currentTokens = 0;
++
++	for (const text of texts) {
++		const estimatedTokens = Math.max(1, Math.ceil(text.length / ESTIMATED_CHARS_PER_EMBED_TOKEN));
++		const exceedsCount = current.length >= MAX_PREDICT_INSTANCES;
++		const exceedsTokens =
++			current.length > 0 && currentTokens + estimatedTokens > MAX_PREDICT_ESTIMATED_TOKENS;
++
++		if (exceedsCount || exceedsTokens) {
++			batches.push(current);
++			current = [];
++			currentTokens = 0;
++		}
++
++		current.push(text);
++		currentTokens += estimatedTokens;
++	}
++
++	if (current.length > 0) batches.push(current);
++	return batches;
++}
++
++function isPredictMethodUnsupported(status: number, errorText: string): boolean {
++	if (status === 405 || status === 501) return true;
++	if (status !== 400) return false;
++	const lowered = errorText.toLowerCase();
++	return (
++		lowered.includes('embedcontent') ||
++		lowered.includes('unimplemented') ||
++		lowered.includes('predict is not supported') ||
++		lowered.includes('does not support predict') ||
++		lowered.includes('method not supported')
++	);
++}
++
++const TRANSIENT_NETWORK_CODES = new Set([
++	'ECONNRESET',
++	'ETIMEDOUT',
++	'ECONNREFUSED',
++	'EPIPE',
++	'EAI_AGAIN',
++	'UND_ERR_CONNECT_TIMEOUT',
++	'UND_ERR_HEADERS_TIMEOUT',
++	'UND_ERR_BODY_TIMEOUT',
++	'UND_ERR_SOCKET',
++	'UND_ERR_CLOSED'
++]);
++
++function isTransientNetworkError(cause: unknown): boolean {
++	if (!(cause instanceof Error)) return false;
++	if (cause.name === 'TimeoutError') return true;
++	const inner = cause.cause;
++	if (inner instanceof Error && inner.message.toLowerCase().includes('unexpected redirect')) {
++		return false;
++	}
++	const directCode = 'code' in cause ? (cause as { code?: unknown }).code : undefined;
++	const innerCode =
++		typeof inner === 'object' && inner !== null && 'code' in inner
++			? (inner as { code?: unknown }).code
++			: undefined;
++	const code = typeof innerCode === 'string' ? innerCode : directCode;
++	return typeof code === 'string' && TRANSIENT_NETWORK_CODES.has(code);
++}
++
++function validateAndNormalizeVector(
++	providerName: string,
++	values: number[] | undefined,
++	expectedDim: number | null
++): Float32Array {
++	if (!Array.isArray(values) || values.length === 0) {
++		throw new Error(`${providerName} returned an empty embedding vector.`);
++	}
++	if (expectedDim !== null && values.length !== expectedDim) {
++		throw new Error(
++			`${providerName} returned inconsistent embedding dimensions (${values.length}, expected ${expectedDim}).`
++		);
++	}
++	let normSq = 0;
++	for (const value of values) {
++		if (typeof value !== 'number' || !Number.isFinite(value)) {
++			throw new Error(`${providerName} returned a non-finite embedding value.`);
++		}
++		normSq += value * value;
++	}
++	if (normSq === 0) {
++		throw new Error(`${providerName} returned a zero-norm embedding vector.`);
++	}
++	return normalizeVector(values);
++}
++
++function usesEmbedContentEndpoint(bareModel: string): boolean {
++	return /^gemini-embedding-(?:[2-9]|\d{2,})/.test(bareModel);
++}
++
++function formatGeminiEmbedding2Input(text: string, task: EmbeddingTask): string {
++	if (task === 'search_query') {
++		return `task: search result | query: ${text}`;
++	}
++	return `title: none | text: ${text}`;
++}
++
++function retryDelayMs(attempt: number, retryAfterHeader: string | null): number {
++	if (retryAfterHeader) {
++		const seconds = Number(retryAfterHeader);
++		if (Number.isFinite(seconds) && seconds > 0) {
++			return Math.min(MAX_BACKOFF_MS, Math.round(seconds * 1_000));
++		}
++	}
++
++	const exponential = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** attempt);
++	const jitter = Math.round(Math.random() * 250);
++	return exponential + jitter;
++}
+diff --git a/src/lib/server/providers/custom-provider-values.ts b/src/lib/server/providers/custom-provider-values.ts
+index 98b2da2..794f123 100644
+--- a/src/lib/server/providers/custom-provider-values.ts
++++ b/src/lib/server/providers/custom-provider-values.ts
+@@ -1,8 +1,9 @@
+ import { error } from '@sveltejs/kit';
+-import { PROVIDER_NAME_MAX_LENGTH } from '#lib/constants';
++import { PROVIDER_NAME_MAX_LENGTH, type CustomProviderType } from '#lib/constants';
+ import type { CustomProviderRecord } from '#lib/server/database/schema';
+ import type { ApiCustomProviderRequest, ApiProviderInfo } from '#lib/types';
+ import { normalizeProviderBaseUrl } from '#lib/utils';
++import { validateVertexEndpointUrl } from './vertex/auth';
+ 
+ export function toApiProviderInfo(record: CustomProviderRecord): ApiProviderInfo {
+ 	return {
+@@ -13,7 +14,8 @@ export function toApiProviderInfo(record: CustomProviderRecord): ApiProviderInfo
+ }
+ 
+ export function parseCustomProviderRequest(
+-	body: ApiCustomProviderRequest
++	body: ApiCustomProviderRequest,
++	type?: CustomProviderType
+ ): ApiCustomProviderRequest {
+ 	const name =
+ 		typeof body.name === 'string' ? body.name.trim().slice(0, PROVIDER_NAME_MAX_LENGTH) : '';
+@@ -28,6 +30,11 @@ export function parseCustomProviderRequest(
+ 		throw error(400, 'Base URL must be an http or https URL without a query string');
+ 	}
+ 
++	if (type === 'vertex') {
++		const vertexError = validateVertexEndpointUrl(baseUrl);
++		if (vertexError) throw error(400, vertexError);
++	}
++
+ 	if (body.apiKey !== null && typeof body.apiKey !== 'string') {
+ 		throw error(400, 'API key must be a string or null');
+ 	}
+diff --git a/src/lib/server/providers/provider.ts b/src/lib/server/providers/provider.ts
+index 4b4ea62..a801fd3 100644
+--- a/src/lib/server/providers/provider.ts
++++ b/src/lib/server/providers/provider.ts
+@@ -1,4 +1,8 @@
+-import { reasoningEffortForBudget, type ReasoningEffort } from '#lib/constants';
++import {
++	CONTEXT_WINDOW_TOKENS_MAX,
++	reasoningEffortForBudget,
++	type ReasoningEffort
++} from '#lib/constants';
+ import type { LlamaGpuMode } from '#lib/types';
+ 
+ export type ProviderChatOptions = {
+@@ -8,6 +12,7 @@ export type ProviderChatOptions = {
+ 	reasoningBudget?: number;
+ 	gpuMode?: LlamaGpuMode;
+ 	tools?: ProviderToolDefinition[];
++	disableToolCalls?: boolean;
+ 	signal?: AbortSignal;
+ };
+ 
+@@ -27,6 +32,8 @@ export type ProviderToolCall = {
+ 		name: string;
+ 		arguments: string;
+ 	};
++	providerCallId?: string;
++	thoughtSignature?: string;
+ };
+ 
+ export type ProviderChatMessage = {
+@@ -54,6 +61,7 @@ export type ProviderEffort = Exclude<ReasoningEffort, 'default'>;
+ export abstract class Provider {
+ 	abstract id: string;
+ 	abstract name: string;
++	readonly contextWindowTokens: number = CONTEXT_WINDOW_TOKENS_MAX;
+ 
+ 	abstract complete(
+ 		model: string,
+diff --git a/src/lib/server/providers/registry.ts b/src/lib/server/providers/registry.ts
+index 27671c0..c9823c0 100644
+--- a/src/lib/server/providers/registry.ts
++++ b/src/lib/server/providers/registry.ts
+@@ -5,13 +5,15 @@ import { Anthropic } from './anthropic';
+ import { ChatCompletions } from './chat-completions';
+ import { LlamaCpp } from './llamacpp/llamacpp';
+ import type { Provider } from './provider';
++import { VertexAi } from './vertex/vertex';
+ 
+ const customProviderFactories: Record<
+ 	CustomProviderType,
+ 	(record: CustomProviderRecord) => Provider
+ > = {
+ 	openai: (record) => new ChatCompletions(record),
+-	anthropic: (record) => new Anthropic(record)
++	anthropic: (record) => new Anthropic(record),
++	vertex: (record) => new VertexAi(record)
+ };
+ 
+ export function listBuiltInProviders(): Provider[] {
+diff --git a/src/lib/server/providers/stream.ts b/src/lib/server/providers/stream.ts
+index cb1e18e..e7c8717 100644
+--- a/src/lib/server/providers/stream.ts
++++ b/src/lib/server/providers/stream.ts
+@@ -95,9 +95,20 @@ export class Collector {
+ 		if (text !== null) this.#onProgress({ kind: 'thinking', text });
+ 	}
+ 
+-	toolCall(key: number, id: string, name: string): void {
++	toolCall(
++		key: number,
++		id: string,
++		name: string,
++		metadata?: Pick<ProviderToolCall, 'providerCallId' | 'thoughtSignature'>
++	): void {
+ 		if (this.#toolCalls.has(key)) return;
+-		this.#toolCalls.set(key, { id, type: 'function', function: { name, arguments: '' } });
++		this.#toolCalls.set(key, {
++			id,
++			type: 'function',
++			function: { name, arguments: '' },
++			...(metadata?.providerCallId ? { providerCallId: metadata.providerCallId } : {}),
++			...(metadata?.thoughtSignature ? { thoughtSignature: metadata.thoughtSignature } : {})
++		});
+ 	}
+ 
+ 	toolArguments(key: number, delta: string): void {
+diff --git a/src/lib/server/providers/vertex/auth.ts b/src/lib/server/providers/vertex/auth.ts
+new file mode 100644
+index 0000000..af3178c
+--- /dev/null
++++ b/src/lib/server/providers/vertex/auth.ts
+@@ -0,0 +1,253 @@
++import { createHash } from 'node:crypto';
++import { GoogleAuth, JWT, UserRefreshClient, type AuthClient } from 'google-auth-library';
++import { isOfficialVertexEndpoint } from '#lib/utils';
++
++const CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
++const MODEL_RESOURCE_PREFIX = /^\/?(?:v1(?:beta1)?\/)?projects\/[^/]+\/locations\/[^/]+\//;
++const MODEL_ACTION_SUFFIX = /:(?:streamGenerateContent|generateContent|predict|embedContent)$/;
++const V1_PROJECTS_SEGMENT = /\/v1\/projects\//;
++const MAX_CACHED_CLIENTS = 16;
++const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
++
++const clientCache = new Map<string, Promise<AuthClient>>();
++let defaultAuth: GoogleAuth | null = null;
++
++export function allowCustomVertexEndpoints(): boolean {
++	return process.env.DK_VERTEX_ALLOW_CUSTOM_ENDPOINT?.trim() === '1';
++}
++
++export function validateVertexEndpointUrl(targetUrl: string): string | null {
++	let parsed: URL;
++	try {
++		parsed = new URL(targetUrl.trim());
++	} catch {
++		return 'Vertex AI endpoint must be a valid HTTPS URL.';
++	}
++
++	if (isOfficialVertexEndpoint(targetUrl)) return null;
++
++	if (!allowCustomVertexEndpoints()) {
++		return 'Vertex AI credentials can only be sent to official HTTPS Google Cloud Vertex AI endpoints (*.googleapis.com). Set DK_VERTEX_ALLOW_CUSTOM_ENDPOINT=1 to allow a trusted custom proxy.';
++	}
++
++	if (parsed.protocol === 'https:') return null;
++	if (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
++		return null;
++	}
++
++	return 'Custom Vertex AI proxy endpoints must use HTTPS (or HTTP on localhost).';
++}
++
++export function clearVertexAuthCache(): void {
++	clientCache.clear();
++	defaultAuth = null;
++}
++
++export async function resolveVertexHeaders(
++	apiKey: string,
++	url: string,
++	signal?: AbortSignal,
++	fallbackQuotaProject?: string
++): Promise<Record<string, string>> {
++	signal?.throwIfAborted();
++	const urlError = validateVertexEndpointUrl(url);
++	if (urlError) throw new Error(urlError);
++
++	const trimmed = apiKey.trim();
++
++	if (!trimmed) {
++		return withAbort(headersFromAdc(url, fallbackQuotaProject), signal);
++	}
++
++	if (trimmed.startsWith('{')) {
++		return withAbort(headersFromJsonCredentials(trimmed, url, fallbackQuotaProject), signal);
++	}
++
++	if (trimmed.startsWith('AIza')) {
++		return {
++			'Content-Type': 'application/json',
++			'x-goog-api-key': trimmed
++		};
++	}
++
++	throw new Error(
++		"Short-lived Bearer tokens are not supported. Leave Credentials blank to use Application Default Credentials ('gcloud auth application-default login'), or provide a service account JSON or Vertex AI API key (AIza...)."
++	);
++}
++
++export function resolveVertexModelPath(baseUrl: string, model: string): string {
++	const upgradedBase = baseUrl.replace(V1_PROJECTS_SEGMENT, '/v1beta1/projects/');
++	const cleaned = model
++		.trim()
++		.replace(MODEL_RESOURCE_PREFIX, '')
++		.replace(MODEL_ACTION_SUFFIX, '')
++		.replace(/^\/+/, '');
++
++	if (cleaned.includes('/')) return `${upgradedBase}/${cleaned}`;
++	return `${upgradedBase}/publishers/google/models/${encodeURIComponent(cleaned)}`;
++}
++
++async function headersFromAdc(
++	url: string,
++	fallbackQuotaProject?: string
++): Promise<Record<string, string>> {
++	defaultAuth ??= new GoogleAuth({ scopes: [CLOUD_PLATFORM_SCOPE] });
++	try {
++		const client = await defaultAuth.getClient();
++		const headers = collectHeaders(await client.getRequestHeaders(url));
++		if (fallbackQuotaProject && client instanceof UserRefreshClient) {
++			applyFallbackQuotaProject(headers, fallbackQuotaProject);
++		}
++		return headers;
++	} catch (cause) {
++		defaultAuth = null;
++		throw formatAuthError(cause);
++	}
++}
++
++async function headersFromJsonCredentials(
++	rawJson: string,
++	url: string,
++	fallbackQuotaProject?: string
++): Promise<Record<string, string>> {
++	const cacheKey = createHash('sha256').update(rawJson).digest('hex');
++	let cached = clientCache.get(cacheKey);
++
++	if (!cached) {
++		if (clientCache.size >= MAX_CACHED_CLIENTS) {
++			const oldestKey = clientCache.keys().next().value;
++			if (oldestKey !== undefined) clientCache.delete(oldestKey);
++		}
++		cached = createJsonClient(rawJson).catch((cause) => {
++			clientCache.delete(cacheKey);
++			throw cause;
++		});
++		clientCache.set(cacheKey, cached);
++	}
++
++	try {
++		const client = await cached;
++		const headers = collectHeaders(await client.getRequestHeaders(url));
++		if (fallbackQuotaProject && client instanceof UserRefreshClient) {
++			applyFallbackQuotaProject(headers, fallbackQuotaProject);
++		}
++		return headers;
++	} catch (cause) {
++		clientCache.delete(cacheKey);
++		throw formatAuthError(cause);
++	}
++}
++
++async function createJsonClient(rawJson: string): Promise<AuthClient> {
++	let parsed: unknown;
++	try {
++		parsed = JSON.parse(rawJson);
++	} catch (cause) {
++		throw new Error('Saved Vertex AI JSON credentials could not be parsed.', { cause });
++	}
++
++	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
++		throw new Error('Saved Vertex AI credentials must be a JSON object.');
++	}
++
++	const record = parsed as Record<string, unknown>;
++	const quotaProjectId =
++		typeof record.quota_project_id === 'string' ? record.quota_project_id : undefined;
++
++	if (record.type === 'service_account') {
++		const email = typeof record.client_email === 'string' ? record.client_email : '';
++		const key = typeof record.private_key === 'string' ? record.private_key : '';
++		if (!email || !key) {
++			throw new Error('Service account JSON must include client_email and private_key.');
++		}
++		return new JWT({
++			email,
++			key,
++			scopes: [CLOUD_PLATFORM_SCOPE],
++			quotaProjectId
++		});
++	}
++
++	if (record.type === 'authorized_user') {
++		const clientId = typeof record.client_id === 'string' ? record.client_id : '';
++		const clientSecret = typeof record.client_secret === 'string' ? record.client_secret : '';
++		const refreshToken = typeof record.refresh_token === 'string' ? record.refresh_token : '';
++		if (!clientId || !clientSecret || !refreshToken) {
++			throw new Error(
++				'Authorized user JSON must include client_id, client_secret, and refresh_token.'
++			);
++		}
++		return new UserRefreshClient({
++			clientId,
++			clientSecret,
++			refreshToken,
++			quotaProjectId
++		});
++	}
++
++	throw new Error(
++		'Unsupported JSON credential type. Provide a service_account or authorized_user JSON file, or leave blank to use Application Default Credentials.'
++	);
++}
++
++function collectHeaders(authHeaders: Headers): Record<string, string> {
++	const headers: Record<string, string> = { 'Content-Type': 'application/json' };
++	authHeaders.forEach((value, key) => {
++		headers[key] = value;
++	});
++	return headers;
++}
++
++function applyFallbackQuotaProject(headers: Record<string, string>, project: string): void {
++	const hasQuotaHeader = Object.keys(headers).some(
++		(key) => key.toLowerCase() === 'x-goog-user-project'
++	);
++	if (!hasQuotaHeader) {
++		headers['x-goog-user-project'] = project;
++	}
++}
++
++function formatAuthError(cause: unknown): Error {
++	const detail = cause instanceof Error ? cause.message : String(cause);
++	const lowered = detail.toLowerCase();
++
++	if (detail.includes('Could not load the default credentials')) {
++		return new Error(
++			"Google Cloud Application Default Credentials were not found. Run 'gcloud auth application-default login', set GOOGLE_APPLICATION_CREDENTIALS, or paste a service account JSON or API key in provider settings.",
++			{ cause }
++		);
++	}
++
++	if (
++		lowered.includes('invalid_grant') ||
++		lowered.includes('reauth') ||
++		lowered.includes('expired or revoked')
++	) {
++		return new Error(
++			"Google Cloud login expired or requires re-authentication. Run 'gcloud auth application-default login' and try again.",
++			{ cause }
++		);
++	}
++
++	return cause instanceof Error ? cause : new Error(detail);
++}
++
++function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
++	if (!signal) return promise;
++	if (signal.aborted) return Promise.reject(signal.reason);
++
++	return new Promise<T>((resolve, reject) => {
++		const onAbort = () => reject(signal.reason);
++		signal.addEventListener('abort', onAbort, { once: true });
++		promise.then(
++			(value) => {
++				signal.removeEventListener('abort', onAbort);
++				resolve(value);
++			},
++			(error) => {
++				signal.removeEventListener('abort', onAbort);
++				reject(error);
++			}
++		);
++	});
++}
+diff --git a/src/lib/server/providers/vertex/vertex.ts b/src/lib/server/providers/vertex/vertex.ts
+new file mode 100644
+index 0000000..d8b7e82
+--- /dev/null
++++ b/src/lib/server/providers/vertex/vertex.ts
+@@ -0,0 +1,595 @@
++import { VERTEX_CHAT_MODELS, VERTEX_CONTEXT_WINDOW_TOKENS } from '#lib/constants';
++import type { CustomProviderRecord } from '#lib/server/database/schema';
++import { createLogger } from '#lib/server/logging';
++import { generateToolCallId, overflowError, remoteError, send } from '../endpoint';
++import {
++	Provider,
++	requestedEffort,
++	type ProviderChatMessage,
++	type ProviderChatOptions,
++	type ProviderEffort,
++	type ProviderProgress,
++	type ProviderReply,
++	type ProviderToolCall
++} from '../provider';
++import { Collector, serverSentEvents } from '../stream';
++import { resolveVertexHeaders, resolveVertexModelPath } from './auth';
++
++const log = createLogger('chat');
++
++const MODEL_LIST_TIMEOUT_MS = 30_000;
++const MAX_TOKENS = 64_000;
++const TITLE_MAX_TOKENS = 2_048;
++const MAX_CONTEXT_WINDOW_TOKENS = 10_000_000;
++const MODERN_GEMINI_PATTERN = /^gemini-(?:[3-9]|\d{2,})/;
++const GEMINI_25_PRO_MIN_BUDGET = 128;
++const GEMINI_25_PRO_MAX_BUDGET = 32_768;
++const GEMINI_25_FLASH_MAX_BUDGET = 24_576;
++
++const NON_CHAT_MODEL_MARKERS = [
++	'embedding',
++	'imagen',
++	'veo',
++	'chirp',
++	'lyria',
++	'aqa',
++	'tts',
++	'transcribe',
++	'medlm',
++	'code-gecko',
++	'text-bison',
++	'chat-bison'
++];
++
++const BLOCKED_FINISH_REASONS = new Set([
++	'SAFETY',
++	'RECITATION',
++	'PROHIBITED_CONTENT',
++	'BLOCKLIST',
++	'SPII',
++	'IMAGE_SAFETY'
++]);
++
++const OVERFLOW_FINISH_MARKERS = [
++	'context_length_exceeded',
++	'context length',
++	'context window',
++	'exceeds the maximum number of tokens',
++	'token limit',
++	'too many tokens',
++	'prompt is too long',
++	'input is too long'
++];
++
++type VertexRole = 'user' | 'model';
++
++type VertexRequestPart =
++	| { text: string }
++	| {
++			functionCall: { id?: string; name: string; args: Record<string, unknown> };
++			thoughtSignature?: string;
++	  }
++	| { functionResponse: { id?: string; name: string; response: Record<string, unknown> } };
++
++type VertexContent = {
++	role: VertexRole;
++	parts: VertexRequestPart[];
++};
++
++type ThinkingLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
++
++type ThinkingConfig =
++	| { includeThoughts: boolean; thinkingLevel?: ThinkingLevel }
++	| { includeThoughts: boolean; thinkingBudget: number };
++
++type VertexResponsePart = {
++	text?: string;
++	thought?: boolean;
++	thoughtSignature?: string;
++	functionCall?: {
++		id?: string;
++		name?: string;
++		args?: Record<string, unknown>;
++	};
++};
++
++type VertexCandidate = {
++	content?: {
++		parts?: VertexResponsePart[];
++	};
++	finishReason?: string;
++	finishMessage?: string;
++};
++
++type VertexStreamChunk = {
++	candidates?: VertexCandidate[];
++	promptFeedback?: {
++		blockReason?: string;
++		blockReasonMessage?: string;
++	};
++	error?: {
++		message?: string;
++	};
++};
++
++type PublisherModelList = {
++	publisherModels?: { name?: string }[];
++};
++
++type StreamState = {
++	pendingSignature?: string;
++	toolIndex: number;
++};
++
++/**
++ * Resolves the agent transcript compaction budget for Vertex AI providers from
++ * `DK_VERTEX_CONTEXT_WINDOW` (positive integer up to 10,000,000 tokens).
++ * This controls local compaction estimates, not the remote model's context limit.
++ */
++function resolveVertexContextWindowTokens(): number {
++	const raw = process.env.DK_VERTEX_CONTEXT_WINDOW?.trim();
++	if (!raw) return VERTEX_CONTEXT_WINDOW_TOKENS;
++	if (!/^\d+$/.test(raw)) {
++		log.warn('Ignoring invalid DK_VERTEX_CONTEXT_WINDOW; using default', {
++			value: raw,
++			defaultTokens: VERTEX_CONTEXT_WINDOW_TOKENS
++		});
++		return VERTEX_CONTEXT_WINDOW_TOKENS;
++	}
++	const parsed = Number.parseInt(raw, 10);
++	if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_CONTEXT_WINDOW_TOKENS) {
++		log.warn('Ignoring out-of-range DK_VERTEX_CONTEXT_WINDOW; using default', {
++			value: raw,
++			defaultTokens: VERTEX_CONTEXT_WINDOW_TOKENS
++		});
++		return VERTEX_CONTEXT_WINDOW_TOKENS;
++	}
++	return parsed;
++}
++
++export class VertexAi extends Provider {
++	override id: string;
++	override name: string;
++	override readonly contextWindowTokens = resolveVertexContextWindowTokens();
++	readonly #url: string;
++	readonly #apiKey: string;
++
++	constructor(record: CustomProviderRecord) {
++		super();
++		this.id = record.id;
++		this.name = record.name;
++		this.#url = record.baseUrl;
++		this.#apiKey = record.apiKey;
++	}
++
++	override async complete(
++		model: string,
++		messages: ProviderChatMessage[],
++		options: ProviderChatOptions,
++		onProgress: (progress: ProviderProgress) => void
++	): Promise<ProviderReply> {
++		const endpoint = `${resolveVertexModelPath(this.#url, model)}:streamGenerateContent?alt=sse`;
++		const headers = await resolveVertexHeaders(this.#apiKey, endpoint, options.signal);
++		const system = messages
++			.filter((message) => message.role === 'system')
++			.map((message) => message.content ?? '')
++			.filter(Boolean)
++			.join('\n\n');
++
++		const response = await send(endpoint, {
++			method: 'POST',
++			headers,
++			redirect: 'error',
++			signal: options.signal,
++			body: JSON.stringify({
++				systemInstruction: system ? { parts: [{ text: system }] } : undefined,
++				contents: toContents(messages),
++				tools: options.tools?.length
++					? [
++							{
++								functionDeclarations: options.tools.map(({ function: tool }) => ({
++									name: tool.name,
++									description: tool.description,
++									parametersJsonSchema: tool.parameters
++								}))
++							}
++						]
++					: undefined,
++				toolConfig:
++					options.tools?.length && options.disableToolCalls
++						? { functionCallingConfig: { mode: 'NONE' } }
++						: undefined,
++				generationConfig: buildGenerationConfig(model, options)
++			})
++		});
++
++		const collector = new Collector(onProgress);
++		const state: StreamState = { toolIndex: 0 };
++		let answered = false;
++		let sawFinishReason = false;
++
++		for await (const chunk of serverSentEvents<VertexStreamChunk>(response)) {
++			if (chunk.error?.message) throw remoteError(chunk.error.message);
++			if (chunk.promptFeedback?.blockReason) {
++				const reason = chunk.promptFeedback.blockReasonMessage ?? chunk.promptFeedback.blockReason;
++				throw new Error(`Vertex AI blocked the prompt: ${reason}`);
++			}
++
++			const candidate = chunk.candidates?.[0];
++			if (!candidate) continue;
++
++			checkFinishReason(candidate);
++
++			for (const part of candidate.content?.parts ?? []) {
++				answered = true;
++				applyResponsePart(part, state, collector);
++			}
++
++			if (candidate.finishReason) {
++				answered = true;
++				sawFinishReason = true;
++			}
++		}
++
++		if (!answered) throw new Error('Vertex AI returned no candidates.');
++		if (!sawFinishReason) {
++			throw new Error('Vertex AI stream ended unexpectedly before completion.');
++		}
++
++		return collector.finish();
++	}
++
++	override async models(): Promise<string[]> {
++		const origin = new URL(this.#url).origin;
++		const catalogUrl = `${origin}/v1beta1/publishers/google/models?pageSize=200`;
++		const signal = AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS);
++
++		try {
++			const headers = await resolveVertexHeaders(
++				this.#apiKey,
++				catalogUrl,
++				signal,
++				extractProjectId(this.#url)
++			);
++			const response = await fetch(catalogUrl, { headers, redirect: 'error', signal });
++
++			if (response.status === 405 || response.status === 501) {
++				log.warn('Vertex AI publisher model listing is not supported; using curated model list', {
++					provider: this.id,
++					status: response.status
++				});
++				return [...VERTEX_CHAT_MODELS];
++			}
++
++			if (!response.ok) {
++				const body = await response.text();
++				if (isListingUnsupported(response.status, body)) {
++					log.warn('Vertex AI publisher model listing is not supported; using curated model list', {
++						provider: this.id,
++						status: response.status
++					});
++					return [...VERTEX_CHAT_MODELS];
++				}
++				if (response.status === 401) {
++					throw new Error(`Vertex AI authentication failed (401): ${body}`);
++				}
++				throw new Error(`Vertex AI model listing failed (${response.status}): ${body}`);
++			}
++
++			const payload = (await response.json()) as PublisherModelList;
++			const discovered = (payload.publisherModels ?? [])
++				.map((entry) => entry.name?.split('/').pop() ?? '')
++				.filter(isGenerativeChatModel);
++
++			return [...new Set([...VERTEX_CHAT_MODELS, ...discovered])].sort((left, right) =>
++				left.localeCompare(right)
++			);
++		} catch (cause) {
++			if (cause instanceof Error && cause.name === 'TimeoutError') {
++				throw new Error(
++					`Timed out listing Vertex AI models after ${MODEL_LIST_TIMEOUT_MS / 1_000}s.`,
++					{ cause }
++				);
++			}
++			throw cause;
++		}
++	}
++}
++
++function extractProjectId(url: string): string | undefined {
++	const match = /\/projects\/([^/]+)\//.exec(url);
++	if (!match) return undefined;
++	try {
++		return decodeURIComponent(match[1]);
++	} catch {
++		return undefined;
++	}
++}
++
++function isListingUnsupported(status: number, body: string): boolean {
++	if (status === 405 || status === 501) return true;
++	if (status !== 400) return false;
++	const lowered = body.toLowerCase();
++	return lowered.includes('unimplemented') || lowered.includes('not supported');
++}
++
++function isGenerativeChatModel(id: string): boolean {
++	if (!id) return false;
++	const lowered = id.toLowerCase();
++	if (!lowered.startsWith('gemini-') && !lowered.startsWith('gemma-')) return false;
++	return !NON_CHAT_MODEL_MARKERS.some((marker) => lowered.includes(marker));
++}
++
++function isOverflowMessage(message: string | undefined): boolean {
++	if (!message) return false;
++	const lowered = message.toLowerCase();
++	return OVERFLOW_FINISH_MARKERS.some((marker) => lowered.includes(marker));
++}
++
++function checkFinishReason(candidate: VertexCandidate): void {
++	const reason = candidate.finishReason;
++	if (!reason) return;
++
++	if (reason === 'MAX_TOKENS') {
++		log.warn('Vertex AI response reached MAX_TOKENS limit', {
++			finishMessage: candidate.finishMessage ?? null
++		});
++		return;
++	}
++
++	if (BLOCKED_FINISH_REASONS.has(reason)) {
++		const detail = candidate.finishMessage ? `: ${candidate.finishMessage}` : '';
++		throw new Error(`Vertex AI stopped generation (${reason})${detail}`);
++	}
++
++	if (reason === 'MALFORMED_FUNCTION_CALL') {
++		const detail = candidate.finishMessage ? `: ${candidate.finishMessage}` : '.';
++		throw new Error(`Vertex AI reported a malformed tool call${detail}`);
++	}
++
++	if (reason === 'MODEL_ARMOR') {
++		throw new Error('Vertex AI Model Armor blocked the response.');
++	}
++
++	if (isOverflowMessage(candidate.finishMessage)) {
++		throw overflowError();
++	}
++}
++
++function applyResponsePart(
++	part: VertexResponsePart,
++	state: StreamState,
++	collector: Collector
++): void {
++	if (part.functionCall?.name) {
++		const name = part.functionCall.name;
++		const providerCallId = part.functionCall.id || undefined;
++		const id = providerCallId ?? generateToolCallId();
++		const thoughtSignature = part.thoughtSignature ?? state.pendingSignature;
++		const args = isPlainObject(part.functionCall.args) ? part.functionCall.args : {};
++
++		state.pendingSignature = undefined;
++		collector.toolCall(state.toolIndex, id, name, { providerCallId, thoughtSignature });
++		collector.toolArguments(state.toolIndex, JSON.stringify(args));
++		state.toolIndex += 1;
++		return;
++	}
++
++	// Preserve thoughtSignature even when delivered on a standalone part or alongside text.
++	if (part.thoughtSignature) {
++		state.pendingSignature = part.thoughtSignature;
++	}
++
++	if (part.thought) {
++		if (part.text) collector.thinking(part.text);
++		return;
++	}
++
++	if (part.text) collector.text(part.text);
++}
++
++function isFnResponse(content: VertexContent): boolean {
++	return content.parts.some((part) => 'functionResponse' in part);
++}
++
++function toContents(messages: ProviderChatMessage[]): VertexContent[] {
++	const providerIssuedIds = new Set<string>();
++	for (const message of messages) {
++		for (const call of message.tool_calls ?? []) {
++			if (call.providerCallId) providerIssuedIds.add(call.providerCallId);
++		}
++	}
++
++	const contents: VertexContent[] = [];
++	for (const message of messages) {
++		const content = toContent(message, providerIssuedIds);
++		if (!content) continue;
++
++		const last = contents.at(-1);
++		if (last?.role === content.role && isFnResponse(last) === isFnResponse(content)) {
++			last.parts.push(...content.parts);
++		} else {
++			contents.push(content);
++		}
++	}
++
++	return contents;
++}
++
++function toContent(
++	message: ProviderChatMessage,
++	providerIssuedIds: ReadonlySet<string>
++): VertexContent | null {
++	switch (message.role) {
++		case 'system':
++			return null;
++		case 'user':
++			return message.content ? { role: 'user', parts: [{ text: message.content }] } : null;
++		case 'assistant': {
++			const parts: VertexRequestPart[] = [];
++			if (message.content) parts.push({ text: message.content });
++			for (const call of message.tool_calls ?? []) {
++				parts.push(toFunctionCallPart(call));
++			}
++			return parts.length ? { role: 'model', parts } : null;
++		}
++		case 'tool': {
++			const callId =
++				message.tool_call_id && providerIssuedIds.has(message.tool_call_id)
++					? message.tool_call_id
++					: undefined;
++			return {
++				role: 'user',
++				parts: [
++					{
++						functionResponse: {
++							...(callId ? { id: callId } : {}),
++							name: message.name || 'tool',
++							response: parseToolResponse(message.content ?? '')
++						}
++					}
++				]
++			};
++		}
++	}
++}
++
++function toFunctionCallPart(call: ProviderToolCall): VertexRequestPart {
++	return {
++		functionCall: {
++			...(call.providerCallId ? { id: call.providerCallId } : {}),
++			name: call.function.name,
++			args: parseArgumentsObject(call.function.arguments)
++		},
++		...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {})
++	};
++}
++
++function parseArgumentsObject(raw: string): Record<string, unknown> {
++	try {
++		const parsed: unknown = JSON.parse(raw);
++		return isPlainObject(parsed) ? parsed : {};
++	} catch {
++		return {};
++	}
++}
++
++function parseToolResponse(raw: string): Record<string, unknown> {
++	try {
++		const parsed: unknown = JSON.parse(raw);
++		return isPlainObject(parsed) ? parsed : { result: parsed };
++	} catch {
++		return { result: raw };
++	}
++}
++
++function isPlainObject(value: unknown): value is Record<string, unknown> {
++	return typeof value === 'object' && value !== null && !Array.isArray(value);
++}
++
++/**
++ * Mirrors Anthropic's fixed output ceiling for Gemini 3+ thinking models: Vertex counts thinking
++ * tokens against `maxOutputTokens`, so honoring the app's default 4,096 or title 64 caps truncates
++ * replies (use 64,000 for chat and 2,048 when `reasoningBudget === 0` for titles). Gemini 3+ also
++ * omits `temperature` and `topK` to preserve model defaults. Older Gemini models keep honoring
++ * caller `maxTokens`, `temperature`, and `topK`.
++ */
++function buildGenerationConfig(
++	model: string,
++	options: ProviderChatOptions
++): Record<string, unknown> {
++	const bareModel = (model.split('/').pop() ?? model).toLowerCase();
++	const isModernGemini = MODERN_GEMINI_PATTERN.test(bareModel);
++	const thinkingConfig = resolveThinkingConfig(bareModel, options);
++
++	let maxOutputTokens: number;
++	if (isModernGemini) {
++		maxOutputTokens = options.reasoningBudget === 0 ? TITLE_MAX_TOKENS : MAX_TOKENS;
++	} else {
++		maxOutputTokens = options.maxTokens ?? MAX_TOKENS;
++	}
++
++	return {
++		...(!isModernGemini && options.temperature !== undefined
++			? { temperature: options.temperature }
++			: {}),
++		...(!isModernGemini && options.topK !== undefined && options.topK > 0
++			? { topK: options.topK }
++			: {}),
++		maxOutputTokens,
++		...(thinkingConfig ? { thinkingConfig } : {})
++	};
++}
++
++function resolveThinkingConfig(
++	bareModel: string,
++	options: ProviderChatOptions
++): ThinkingConfig | undefined {
++	if (MODERN_GEMINI_PATTERN.test(bareModel)) {
++		return resolveLevelThinking(bareModel, options);
++	}
++
++	if (bareModel.startsWith('gemini-2.5')) {
++		return resolveBudgetThinking(bareModel, options);
++	}
++
++	return undefined;
++}
++
++/**
++ * Gemini 3+ and Gemini 4 models accept discrete `thinkingLevel` values rather than a numeric
++ * `thinkingBudget`. A caller budget of 0 maps to `{ includeThoughts: false, thinkingLevel: 'LOW' }`
++ * so reasoning summaries are suppressed while respecting the minimum level required by the model.
++ */
++function resolveLevelThinking(bareModel: string, options: ProviderChatOptions): ThinkingConfig {
++	if (options.reasoningBudget === 0) {
++		return { includeThoughts: false, thinkingLevel: 'LOW' };
++	}
++
++	const effort = requestedEffort(options);
++	if (!effort) {
++		return { includeThoughts: true };
++	}
++
++	return {
++		includeThoughts: true,
++		thinkingLevel: toThinkingLevel(bareModel, effort)
++	};
++}
++
++function toThinkingLevel(bareModel: string, effort: ProviderEffort): ThinkingLevel {
++	if (effort === 'low') return 'LOW';
++	if (effort === 'medium') return 'MEDIUM';
++	if (effort === 'xhigh' && /^gemini-(?:4-(?:hydrogen|neon)|[5-9]|\d{2,})/.test(bareModel)) {
++		return 'XHIGH';
++	}
++	return 'HIGH';
++}
++
++function resolveBudgetThinking(bareModel: string, options: ProviderChatOptions): ThinkingConfig {
++	const isPro = bareModel.includes('pro');
++
++	if (options.reasoningBudget === 0) {
++		return {
++			includeThoughts: false,
++			thinkingBudget: isPro ? GEMINI_25_PRO_MIN_BUDGET : 0
++		};
++	}
++
++	if (options.reasoningBudget === undefined || options.reasoningBudget < 0) {
++		return { includeThoughts: true, thinkingBudget: -1 };
++	}
++
++	if (isPro) {
++		return {
++			includeThoughts: true,
++			thinkingBudget: Math.min(
++				GEMINI_25_PRO_MAX_BUDGET,
++				Math.max(GEMINI_25_PRO_MIN_BUDGET, options.reasoningBudget)
++			)
++		};
++	}
++
++	const budget = Math.min(GEMINI_25_FLASH_MAX_BUDGET, Math.max(0, options.reasoningBudget));
++	return { includeThoughts: budget > 0, thinkingBudget: budget };
++}
+diff --git a/src/lib/server/user-guide/chapters/8. Settings.md b/src/lib/server/user-guide/chapters/8. Settings.md
+index a7190fb..69b15f1 100644
+--- a/src/lib/server/user-guide/chapters/8. Settings.md	
++++ b/src/lib/server/user-guide/chapters/8. Settings.md	
+@@ -113,9 +113,12 @@ The context window (how much text the model can take in at once) is fitted autom
+ 
+ **Providers**
+ 
+-Online or self-hosted services that offer models through the OpenAI or Anthropic APIs.
+-1. One row for each provider you've added, left to right: its name (with an **Active** badge if its model is in use), web address, and its kind, whether an API key is saved, and how many models it lists. Then **Edit** (pencil) and **Remove** (trash). **Remove** asks first and also deletes the saved API key. With no providers, this reads "No providers added yet."
+-2. **Add provider** (+): choose the kind of API the service offers, **OpenAI-compatible** or **Anthropic**. Then enter a **Name**, the **Base URL** and an **API key** if the service needs one. Its models then appear in the model picker.
++Online or self-hosted services that offer models through Google Cloud Vertex AI, OpenAI-compatible, or Anthropic APIs.
++1. One row for each provider you've added, left to right: its name (with an **Active** badge if its model is in use), web address, and its kind, whether credentials or an API key are saved (or **Application Default Credentials** for Vertex AI), and how many models it lists. Then **Edit** (pencil) and **Remove** (trash). **Remove** asks first and also deletes any saved credentials. With no providers, this reads "No providers added yet."
++2. **Add provider** (+): choose **Google Cloud Vertex AI**, **OpenAI-compatible**, or **Anthropic**.
++   - For **Google Cloud Vertex AI**, **United States — Multi-region (`us`)** (`aiplatform.us.rep.googleapis.com`) is pre-selected; enter a **Name** and your **GCP project ID**. Leave **Credentials** blank to authenticate automatically with Google Cloud Application Default Credentials (`gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS`), or paste a service account JSON or Vertex AI API key.
++   - For **OpenAI-compatible** or **Anthropic**, enter a **Name**, the **Base URL**, and an **API key** if the service needs one.
++   Its models then appear in the model picker (including Gemini 4, Gemini 3, and Gemini 2.5 on Vertex AI).
+ 
+ ## Ollama models (optional)
+ > **Only relevant if you already use Ollama.** If you don't know what Ollama is, skip this section: the **Local models** above do the same job without installing anything else.
+diff --git a/src/lib/utils/index.ts b/src/lib/utils/index.ts
+index 7c06cb3..1f9183a 100644
+--- a/src/lib/utils/index.ts
++++ b/src/lib/utils/index.ts
+@@ -8,5 +8,6 @@ export * from './format';
+ export * from './fs-access';
+ export * from './ndjson';
+ export * from './provider-base-url';
++export * from './vertex-url';
+ export * from './audio-format';
+ export * from './youtube-url';
+diff --git a/src/lib/utils/provider-base-url.ts b/src/lib/utils/provider-base-url.ts
+index 8be30d3..198af12 100644
+--- a/src/lib/utils/provider-base-url.ts
++++ b/src/lib/utils/provider-base-url.ts
+@@ -1,4 +1,5 @@
+-const CHAT_COMPLETIONS_SUFFIX = /\/chat\/completions\/*$/;
++const ENDPOINT_SUFFIX =
++	/(?:\/chat\/completions|\/publishers\/google\/models\/[^/]+|:(?:streamGenerateContent|generateContent|predict|embedContent))\/*$/;
+ 
+ export function normalizeProviderBaseUrl(value: string): string | null {
+ 	let url: URL;
+@@ -11,6 +12,6 @@ export function normalizeProviderBaseUrl(value: string): string | null {
+ 	if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+ 	if (url.search || url.hash) return null;
+ 
+-	const path = url.pathname.replace(CHAT_COMPLETIONS_SUFFIX, '').replace(/\/+$/, '');
++	const path = url.pathname.replace(ENDPOINT_SUFFIX, '').replace(/\/+$/, '');
+ 	return `${url.origin}${path}`;
+ }
+diff --git a/src/lib/utils/vertex-url.ts b/src/lib/utils/vertex-url.ts
+new file mode 100644
+index 0000000..df199a5
+--- /dev/null
++++ b/src/lib/utils/vertex-url.ts
+@@ -0,0 +1,69 @@
++const GCP_PROJECT_PATTERN = /^[a-z0-9][a-z0-9.:-]*$/i;
++const GCP_LOCATION_PATTERN = /^[a-z0-9-]+$/;
++const VERTEX_PATH_PATTERN = /^\/v1(?:beta1)?\/projects\/([^/]+)\/locations\/([^/]+)$/;
++const REGIONAL_VERTEX_HOST = /^[a-z0-9-]+-aiplatform\.googleapis\.com$/i;
++const MULTI_REGION_VERTEX_HOST = /^aiplatform\.[a-z0-9-]+\.rep\.googleapis\.com$/i;
++
++export type ParsedVertexBaseUrl =
++	| { mode: 'standard'; project: string; location: string }
++	| { mode: 'custom'; baseUrl: string };
++
++export function vertexOriginForLocation(location: string): string {
++	const normalized = location.trim().toLowerCase();
++	if (normalized === 'global') return 'https://aiplatform.googleapis.com';
++	if (normalized === 'us' || normalized === 'eu') {
++		return `https://aiplatform.${normalized}.rep.googleapis.com`;
++	}
++	return `https://${normalized}-aiplatform.googleapis.com`;
++}
++
++export function isOfficialVertexEndpoint(value: string): boolean {
++	let url: URL;
++	try {
++		url = new URL(value.trim());
++	} catch {
++		return false;
++	}
++
++	if (url.protocol !== 'https:') return false;
++	if (url.username || url.password || url.port) return false;
++
++	const host = url.hostname.toLowerCase();
++	return (
++		host === 'aiplatform.googleapis.com' ||
++		REGIONAL_VERTEX_HOST.test(host) ||
++		MULTI_REGION_VERTEX_HOST.test(host)
++	);
++}
++
++export function buildVertexBaseUrl(project: string, location: string): string | null {
++	const trimmedProject = project.trim();
++	const trimmedLocation = location.trim().toLowerCase();
++	if (!GCP_PROJECT_PATTERN.test(trimmedProject) || !GCP_LOCATION_PATTERN.test(trimmedLocation)) {
++		return null;
++	}
++	return `${vertexOriginForLocation(trimmedLocation)}/v1beta1/projects/${trimmedProject}/locations/${trimmedLocation}`;
++}
++
++export function parseVertexBaseUrl(baseUrl: string): ParsedVertexBaseUrl {
++	const trimmed = baseUrl.trim();
++	let url: URL;
++	try {
++		url = new URL(trimmed);
++	} catch {
++		return { mode: 'custom', baseUrl: trimmed };
++	}
++
++	const match = VERTEX_PATH_PATTERN.exec(url.pathname.replace(/\/+$/, ''));
++	if (!match) return { mode: 'custom', baseUrl: trimmed };
++
++	const [, project, location] = match;
++	if (!buildVertexBaseUrl(project, location)) {
++		return { mode: 'custom', baseUrl: trimmed };
++	}
++	if (url.origin.toLowerCase() !== vertexOriginForLocation(location).toLowerCase()) {
++		return { mode: 'custom', baseUrl: trimmed };
++	}
++
++	return { mode: 'standard', project, location: location.toLowerCase() };
++}
+diff --git a/src/routes/(app)/providers/+server.ts b/src/routes/(app)/providers/+server.ts
+index ddf9741..48d26a8 100644
+--- a/src/routes/(app)/providers/+server.ts
++++ b/src/routes/(app)/providers/+server.ts
+@@ -29,7 +29,7 @@ export const POST: RequestHandler = async ({ request }) => {
+ 		throw error(400, 'Unknown provider type');
+ 	}
+ 
+-	const { name, baseUrl, apiKey } = parseCustomProviderRequest(body);
++	const { name, baseUrl, apiKey } = parseCustomProviderRequest(body, body.type);
+ 	const record = await CustomProvidersRepository.create({
+ 		type: body.type,
+ 		name,
+diff --git a/src/routes/(app)/providers/[id]/+server.ts b/src/routes/(app)/providers/[id]/+server.ts
+index c7b04c8..a5d2c69 100644
+--- a/src/routes/(app)/providers/[id]/+server.ts
++++ b/src/routes/(app)/providers/[id]/+server.ts
+@@ -6,6 +6,7 @@ import {
+ 	toApiProviderInfo
+ } from '#lib/server/providers/custom-provider-values';
+ import { findProvider } from '#lib/server/providers/registry';
++import { clearVertexAuthCache } from '#lib/server/providers/vertex/auth';
+ import { resetEmbeddingProvider } from '#lib/server/rag/embedding-model';
+ import { CustomProvidersRepository } from '#lib/server/repositories';
+ 
+@@ -27,8 +28,13 @@ export const GET: RequestHandler = async ({ params }) => {
+ };
+ 
+ export const PATCH: RequestHandler = async ({ params, request }) => {
++	const existing = await CustomProvidersRepository.find(params.id);
++	if (!existing) {
++		throw error(404, 'Provider not found');
++	}
++
+ 	const body = (await request.json()) as ApiCustomProviderRequest;
+-	const { name, baseUrl, apiKey } = parseCustomProviderRequest(body);
++	const { name, baseUrl, apiKey } = parseCustomProviderRequest(body, existing.type);
+ 	const record = await CustomProvidersRepository.update(params.id, {
+ 		name,
+ 		baseUrl,
+@@ -39,6 +45,8 @@ export const PATCH: RequestHandler = async ({ params, request }) => {
+ 		throw error(404, 'Provider not found');
+ 	}
+ 
++	if (record.type === 'vertex') clearVertexAuthCache();
++
+ 	return Response.json(toApiProviderInfo(record));
+ };
+ 
+@@ -49,6 +57,7 @@ export const DELETE: RequestHandler = async ({ params }) => {
+ 		throw error(404, 'Provider not found');
+ 	}
+ 
++	if (record.type === 'vertex') clearVertexAuthCache();
+ 	await resetEmbeddingProvider(record.id);
+ 	return Response.json(toApiProviderInfo(record));
+ };
+-- 
+2.43.0
+

@@ -1,0 +1,26 @@
+From 8087e830c5aa4d3616638f860efd7e80c747618d Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:11:25 -0500
+Subject: [PATCH 4/4] Raise agent search tool top_k cap to 50
+
+---
+ src/lib/server/tools/search.ts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/lib/server/tools/search.ts b/src/lib/server/tools/search.ts
+index 392b8c6..1acc34c 100644
+--- a/src/lib/server/tools/search.ts
++++ b/src/lib/server/tools/search.ts
+@@ -21,7 +21,8 @@ import {
+ } from '../utils/values';
+ 
+ const SEARCH_TOP_K_MIN = 1;
+-const SEARCH_TOP_K_MAX = 20;
++// Raise agent search cap to 50 for higher multi-document recall while staying bounded.
++const SEARCH_TOP_K_MAX = 50;
+ 
+ type SearchMode = RagRetrievalMode | 'all';
+ 
+-- 
+2.43.0
+

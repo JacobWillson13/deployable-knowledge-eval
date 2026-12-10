@@ -1,0 +1,616 @@
+From aa2053b7e6026d4fb910708b22b85e28af9661e0 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:02:58 -0500
+Subject: [PATCH 4/9] Add Gemma 4 GGUF Jinja chat wrapper and thinking budget
+ enforcement
+
+---
+ .../llamacpp/gemma4-jinja-wrapper.ts          | 262 ++++++++++++++++++
+ src/lib/server/providers/llamacpp/llamacpp.ts | 186 ++++++++++---
+ src/lib/server/providers/llamacpp/runtime.ts  |  60 +++-
+ 3 files changed, 454 insertions(+), 54 deletions(-)
+ create mode 100644 src/lib/server/providers/llamacpp/gemma4-jinja-wrapper.ts
+
+diff --git a/src/lib/server/providers/llamacpp/gemma4-jinja-wrapper.ts b/src/lib/server/providers/llamacpp/gemma4-jinja-wrapper.ts
+new file mode 100644
+index 0000000..49277a4
+--- /dev/null
++++ b/src/lib/server/providers/llamacpp/gemma4-jinja-wrapper.ts
+@@ -0,0 +1,262 @@
++import { randomUUID } from 'node:crypto';
++import {
++	JinjaTemplateChatWrapper,
++	LlamaText,
++	SpecialToken,
++	SpecialTokensText,
++	type ChatHistoryItem,
++	type ChatWrapperGenerateContextStateOptions,
++	type ChatWrapperGeneratedContextState,
++	type ChatWrapperSettings
++} from 'node-llama-cpp';
++
++type JinjaToolCall = {
++	id: string;
++	type: 'function';
++	function: { name: string; arguments: unknown };
++};
++
++type JinjaMessage =
++	| { role: 'system' | 'user'; content: string }
++	| {
++			role: 'assistant';
++			content: string;
++			reasoning_content?: string;
++			tool_calls?: JinjaToolCall[];
++	  }
++	| {
++			role: 'tool';
++			tool_call_id: string;
++			name: string;
++			content: string;
++	  };
++
++type PrivateJinjaTemplate = {
++	render: (vars: Record<string, unknown>) => string;
++};
++
++/**
++ * Reads `node-llama-cpp`'s private `_jinjaTemplate` instance on `JinjaTemplateChatWrapper`.
++ *
++ * `node-llama-cpp` 3.19 does not expose a public API to render a GGUF's embedded Jinja template
++ * with custom Gemma 4 template variables (`enable_thinking`, `preserve_thinking`, `eot_token`)
++ * while retaining structured tool-call and thought segment delimiters. The runtime guard lets
++ * callers detect an incompatible library upgrade and fall back cleanly to the stock wrapper.
++ */
++function readPrivateJinjaTemplate(wrapper: JinjaTemplateChatWrapper): PrivateJinjaTemplate | null {
++	const candidate = (wrapper as unknown as { _jinjaTemplate?: unknown })._jinjaTemplate;
++	if (
++		typeof candidate === 'object' &&
++		candidate !== null &&
++		'render' in candidate &&
++		typeof (candidate as { render?: unknown }).render === 'function'
++	) {
++		return candidate as PrivateJinjaTemplate;
++	}
++	return null;
++}
++
++export class Gemma4GgufJinjaChatWrapper extends JinjaTemplateChatWrapper {
++	override readonly wrapperName = 'Gemma4GgufJinja' as JinjaTemplateChatWrapper['wrapperName'];
++	override readonly settings: ChatWrapperSettings;
++	enableThinking: boolean;
++
++	constructor(template: string, reasoning = true) {
++		super({ template, reasoning, functionCallMessageTemplate: 'noJinja' });
++		this.enableThinking = Boolean(reasoning);
++		this.settings = {
++			supportsSystemMessages: true,
++			functions: {
++				call: {
++					optionalPrefixSpace: false,
++					prefix: LlamaText(new SpecialTokensText('<|tool_call>call:')),
++					paramsPrefix: '',
++					suffix: LlamaText(new SpecialTokensText('<tool_call|>')),
++					emptyCallParamsPlaceholder: {}
++				},
++				result: {
++					prefix: LlamaText(
++						new SpecialTokensText('<|tool_response>response:'),
++						'{{functionName}}{value:'
++					),
++					suffix: LlamaText(new SpecialTokensText('}<tool_response|>'))
++				}
++			},
++			segments: {
++				reiterateStackAfterFunctionCalls: false,
++				thought: {
++					prefix: LlamaText(new SpecialTokensText('<|channel>thought\n')),
++					suffix: LlamaText(new SpecialTokensText('<channel|>')),
++					reopenAfterFunctionCalls: true
++				}
++			}
++		};
++	}
++
++	hasSupportedJinjaRenderer(): boolean {
++		return readPrivateJinjaTemplate(this) !== null;
++	}
++
++	override generateContextState(
++		options: ChatWrapperGenerateContextStateOptions
++	): ChatWrapperGeneratedContextState & {
++		transformedSystemMessagesToUserMessages: boolean;
++	} {
++		const jinjaTemplate = readPrivateJinjaTemplate(this);
++		if (!jinjaTemplate) {
++			return super.generateContextState(options);
++		}
++
++		const { chatHistory, availableFunctions, documentFunctionParams = true } = options;
++		const tools = Object.entries(availableFunctions ?? {}).map(([name, def]) => ({
++			type: 'function',
++			function: {
++				name,
++				...(def.description ? { description: def.description } : {}),
++				...(documentFunctionParams && def.params ? { parameters: def.params } : {})
++			}
++		}));
++
++		const userPlaceholders = new Map<string, string>();
++		const messages: JinjaMessage[] = [];
++		let callCounter = 0;
++		let userCounter = 0;
++
++		for (let i = 0; i < chatHistory.length; i++) {
++			const item: ChatHistoryItem = chatHistory[i];
++			const isLastHistoryItem = i === chatHistory.length - 1;
++
++			if (item.type === 'system') {
++				messages.push({ role: 'system', content: LlamaText.fromJSON(item.text).toString() });
++			} else if (item.type === 'user') {
++				const marker = `__DK_USER_MSG_${++userCounter}_${randomUUID()}__`;
++				userPlaceholders.set(marker, item.text);
++				messages.push({ role: 'user', content: marker });
++			} else if (item.type === 'model') {
++				if (isLastHistoryItem && item.response.length === 0) continue;
++
++				let curThought = '';
++				let curText = '';
++				let curCalls: JinjaToolCall[] = [];
++				let curResults: JinjaMessage[] = [];
++
++				const flushStep = () => {
++					if (!curThought && !curText && curCalls.length === 0) return;
++					const msg: JinjaMessage = {
++						role: 'assistant',
++						content: curText,
++						...(curThought ? { reasoning_content: curThought } : {}),
++						...(curCalls.length > 0 ? { tool_calls: curCalls } : {})
++					};
++					messages.push(msg);
++					for (const tr of curResults) messages.push(tr);
++					curThought = '';
++					curText = '';
++					curCalls = [];
++					curResults = [];
++				};
++
++				for (let j = 0; j < item.response.length; j++) {
++					const part = item.response[j];
++					const isTrailingOpenThought =
++						isLastHistoryItem &&
++						j === item.response.length - 1 &&
++						typeof part === 'object' &&
++						part !== null &&
++						part.type === 'segment' &&
++						part.segmentType === 'thought' &&
++						!part.ended &&
++						part.text === '';
++					if (isTrailingOpenThought) continue;
++
++					if (typeof part === 'string') {
++						if (curCalls.length > 0) flushStep();
++						curText += part;
++					} else if (part.type === 'segment' && part.segmentType === 'thought') {
++						if (curCalls.length > 0 || curText) flushStep();
++						curThought += part.text;
++					} else if (part.type === 'functionCall') {
++						const id = `call_${++callCounter}`;
++						curCalls.push({
++							id,
++							type: 'function',
++							function: { name: part.name, arguments: part.params ?? {} }
++						});
++						curResults.push({
++							role: 'tool',
++							tool_call_id: id,
++							name: part.name,
++							content:
++								typeof part.result === 'string' ? part.result : JSON.stringify(part.result ?? '')
++						});
++					}
++				}
++				flushStep();
++			}
++		}
++
++		const lastHistoryItem = chatHistory.at(-1);
++		const isMidAssistantTurn =
++			lastHistoryItem?.type === 'model' && messages.at(-1)?.role === 'assistant';
++		const lastModelPart =
++			lastHistoryItem?.type === 'model' ? lastHistoryItem.response.at(-1) : undefined;
++		const hasOpenNonEmptyThought =
++			isMidAssistantTurn &&
++			typeof lastModelPart === 'object' &&
++			lastModelPart !== null &&
++			lastModelPart.type === 'segment' &&
++			lastModelPart.segmentType === 'thought' &&
++			!lastModelPart.ended &&
++			lastModelPart.text.length > 0;
++
++		const BOS_MARK = '__DK_GGUF_BOS_TOKEN__';
++		let rendered = jinjaTemplate.render({
++			messages,
++			...(tools.length > 0 ? { tools } : {}),
++			bos_token: BOS_MARK,
++			eos_token: '<eos>',
++			eot_token: '<turn|>',
++			enable_thinking: this.enableThinking,
++			preserve_thinking: this.enableThinking,
++			add_generation_prompt: !isMidAssistantTurn
++		});
++
++		if (isMidAssistantTurn && rendered.endsWith('<turn|>\n')) {
++			rendered = rendered.slice(0, -'<turn|>\n'.length);
++			if (hasOpenNonEmptyThought) {
++				if (rendered.endsWith('\n<channel|>')) {
++					rendered = rendered.slice(0, -'\n<channel|>'.length);
++				} else if (rendered.endsWith('<channel|>')) {
++					rendered = rendered.slice(0, -'<channel|>'.length);
++				}
++			}
++		}
++
++		const body = rendered.startsWith(BOS_MARK) ? rendered.slice(BOS_MARK.length) : rendered;
++		const values: Array<SpecialToken | SpecialTokensText | string> = [new SpecialToken('BOS')];
++
++		// Split body on user message placeholders so user text stays plain strings rather than SpecialTokensText.
++		let cursor = body;
++		for (const [marker, rawUserText] of userPlaceholders.entries()) {
++			const idx = cursor.indexOf(marker);
++			if (idx >= 0) {
++				if (idx > 0) values.push(new SpecialTokensText(cursor.slice(0, idx)));
++				values.push(rawUserText);
++				cursor = cursor.slice(idx + marker.length);
++			}
++		}
++		if (cursor.length > 0) values.push(new SpecialTokensText(cursor));
++
++		return {
++			contextText: LlamaText(values),
++			stopGenerationTriggers: [
++				LlamaText(new SpecialToken('EOS')),
++				LlamaText(new SpecialToken('EOT')),
++				LlamaText(new SpecialTokensText('<turn|>')),
++				LlamaText(new SpecialTokensText('<turn|>\n')),
++				LlamaText('<|return|>')
++			],
++			transformedSystemMessagesToUserMessages: false
++		};
++	}
++}
+diff --git a/src/lib/server/providers/llamacpp/llamacpp.ts b/src/lib/server/providers/llamacpp/llamacpp.ts
+index 1f7312d..e01a5b3 100644
+--- a/src/lib/server/providers/llamacpp/llamacpp.ts
++++ b/src/lib/server/providers/llamacpp/llamacpp.ts
+@@ -1,6 +1,12 @@
+ import { existsSync } from 'node:fs';
+ 
+-import type { ChatHistoryItem, ChatModelFunctions } from 'node-llama-cpp';
++import {
++	LlamaText,
++	SpecialTokensText,
++	TokenBias,
++	type ChatHistoryItem,
++	type ChatModelFunctions
++} from 'node-llama-cpp';
+ 
+ import { generateToolCallId } from '../endpoint';
+ import {
+@@ -11,6 +17,7 @@ import {
+ 	type ProviderReply
+ } from '../provider';
+ import { Collector } from '../stream';
++import { Gemma4GgufJinjaChatWrapper } from './gemma4-jinja-wrapper';
+ import { listLocalModelFiles, resolveLocalModelPath, withChat } from './runtime';
+ 
+ export class LlamaCpp extends Provider {
+@@ -32,14 +39,14 @@ export class LlamaCpp extends Provider {
+ 		const budget = options.reasoningBudget;
+ 		const thoughtTokens = budget !== undefined && budget < 0 ? Infinity : budget;
+ 		const functions =
+-			options.tools &&
+-			(Object.fromEntries(
+-				options.tools.map(({ function: fn }) => [
+-					fn.name,
+-					{ description: fn.description, params: fn.parameters }
+-				])
+-			) as ChatModelFunctions);
+-		const history = toChatHistory(messages);
++			options.tools && !options.disableToolCalls
++				? (Object.fromEntries(
++						options.tools.map(({ function: fn }) => [
++							fn.name,
++							{ description: fn.description, params: fn.parameters }
++						])
++					) as ChatModelFunctions)
++				: undefined;
+ 		const collector = new Collector(onProgress);
+ 		let inputTokens = 0;
+ 		let outputTokens = 0;
+@@ -51,38 +58,84 @@ export class LlamaCpp extends Provider {
+ 			options.gpuMode ?? 'auto',
+ 			options.signal,
+ 			async (chat) => {
+-				const beforeMeter = chat.sequence.tokenMeter.getState();
+-
+-				const response = await chat.generateResponse(history, {
+-					functions,
+-					budgets: thoughtTokens === undefined ? undefined : { thoughtTokens },
+-					maxTokens:
++				const isGemma4Wrapper = chat.chatWrapper instanceof Gemma4GgufJinjaChatWrapper;
++				const prevEnableThinking = isGemma4Wrapper ? chat.chatWrapper.enableThinking : true;
++				const disableThinking = thoughtTokens === 0;
++				if (isGemma4Wrapper) {
++					chat.chatWrapper.enableThinking = !disableThinking;
++				}
++
++				try {
++					const history = toChatHistory(messages, {
++						gemma4: isGemma4Wrapper,
++						thoughtTokens,
++						hasTools: Boolean(functions)
++					});
++					const beforeMeter = chat.sequence.tokenMeter.getState();
++					const effectiveMaxTokens =
+ 						options.maxTokens === undefined
+ 							? undefined
+-							: options.maxTokens + Math.max(0, budget ?? 0),
+-					temperature: options.temperature,
+-					topK: options.topK,
+-					signal: options.signal,
+-					onResponseChunk(chunk) {
+-						if (chunk.type === 'segment') {
+-							if (chunk.segmentType === 'thought') thinkingTokens += chunk.tokens.length;
+-							collector.thinking(chunk.text);
+-						} else if (chunk.type == null) {
+-							collector.text(chunk.text);
++							: options.maxTokens + Math.max(0, budget ?? 0);
++
++					let tokenBias: TokenBias | undefined;
++					if (isGemma4Wrapper) {
++						const disableToolCallTokens =
++							!functions && messages.some((message) => message.role === 'tool');
++						const biasTokens: string[] = [];
++						if (disableToolCallTokens) {
++							biasTokens.push('<|tool_call>', '<tool_call|>');
++						}
++						if (disableThinking) {
++							biasTokens.push('<|channel>', '<channel|>');
++						}
++						if (biasTokens.length > 0) {
++							tokenBias = TokenBias.for(chat.model);
++							for (const tok of biasTokens) {
++								tokenBias.set(LlamaText(new SpecialTokensText(tok)), 'never');
++							}
++						}
++					}
++
++					let budgets: { thoughtTokens: number; includeCurrentResponse?: boolean } | undefined;
++					if (thoughtTokens !== undefined && !(isGemma4Wrapper && disableThinking)) {
++						budgets = isGemma4Wrapper
++							? { thoughtTokens, includeCurrentResponse: false }
++							: { thoughtTokens };
++					}
++
++					const response = await chat.generateResponse(history, {
++						functions,
++						tokenBias,
++						budgets,
++						maxTokens: effectiveMaxTokens,
++						temperature: options.temperature,
++						topK: options.topK,
++						signal: options.signal,
++						onResponseChunk(chunk) {
++							if (chunk.type === 'segment') {
++								if (chunk.segmentType === 'thought') thinkingTokens += chunk.tokens.length;
++								collector.thinking(chunk.text);
++							} else if (chunk.type == null) {
++								collector.text(chunk.text);
++							}
+ 						}
++					});
++
++					const meterDiff = chat.sequence.tokenMeter.diff(beforeMeter);
++					const totalGenerated = meterDiff.usedOutputTokens;
++					outputTokens = Math.max(0, totalGenerated - thinkingTokens);
++					inputTokens = Math.max(
++						meterDiff.usedInputTokens,
++						chat.sequence.nextTokenIndex - totalGenerated
++					);
++					cachedTokens = Math.max(0, inputTokens - meterDiff.usedInputTokens);
++
++					return response;
++				} finally {
++					if (isGemma4Wrapper) {
++						chat.chatWrapper.enableThinking = prevEnableThinking;
+ 					}
+-				});
+-
+-				const meterDiff = chat.sequence.tokenMeter.diff(beforeMeter);
+-				const totalGenerated = meterDiff.usedOutputTokens;
+-				outputTokens = Math.max(0, totalGenerated - thinkingTokens);
+-				inputTokens = Math.max(
+-					meterDiff.usedInputTokens,
+-					chat.sequence.nextTokenIndex - totalGenerated
+-				);
+-				cachedTokens = Math.max(0, inputTokens - meterDiff.usedInputTokens);
+-
+-				return response;
++				}
+ 			}
+ 		);
+ 
+@@ -107,25 +160,45 @@ export class LlamaCpp extends Provider {
+ 	}
+ }
+ 
+-function toChatHistory(messages: ProviderChatMessage[]): ChatHistoryItem[] {
++type HistoryOptions = {
++	gemma4: boolean;
++	thoughtTokens?: number;
++	hasTools: boolean;
++};
++
++function toChatHistory(
++	messages: ProviderChatMessage[],
++	{ gemma4, thoughtTokens, hasTools }: HistoryOptions
++): ChatHistoryItem[] {
+ 	const toolResults = new Map(
+ 		messages
+ 			.filter((message) => message.role === 'tool')
+ 			.map((message) => [message.tool_call_id, message.content])
+ 	);
+ 
+-	return messages.flatMap((message): ChatHistoryItem[] => {
++	const items = messages.flatMap((message): ChatHistoryItem[] => {
+ 		switch (message.role) {
+ 			case 'system':
+ 				return [{ type: 'system', text: message.content ?? '' }];
+ 			case 'user':
+ 				return [{ type: 'user', text: message.content ?? '' }];
+-			case 'assistant':
++			case 'assistant': {
++				const hasCalls = Boolean(message.tool_calls?.length);
+ 				return [
+ 					{
+ 						type: 'model',
+ 						response: [
+-							...(message.content ? [message.content] : []),
++							...(gemma4 && (message.reasoning_content || (hasCalls && (thoughtTokens ?? 1) > 0))
++								? [
++										{
++											type: 'segment' as const,
++											segmentType: 'thought' as const,
++											text: message.reasoning_content ?? '',
++											ended: true
++										}
++									]
++								: []),
++							...((!gemma4 || !hasCalls) && message.content ? [message.content] : []),
+ 							...(message.tool_calls ?? []).map((call, index) => ({
+ 								type: 'functionCall' as const,
+ 								name: call.function.name,
+@@ -136,8 +209,39 @@ function toChatHistory(messages: ProviderChatMessage[]): ChatHistoryItem[] {
+ 						]
+ 					}
+ 				];
++			}
+ 			case 'tool':
+ 				return [];
+ 		}
+ 	});
++
++	if (!gemma4) return items;
++
++	// Consolidate consecutive assistant tool-call steps into one Gemma 4 model turn so
++	// the embedded GGUF template emits `<tool_response|><|channel>thought\n` continuations.
++	const merged: ChatHistoryItem[] = [];
++	for (const item of items) {
++		const prev = merged.at(-1);
++		if (item.type === 'model' && prev?.type === 'model') {
++			prev.response.push(...item.response);
++		} else {
++			merged.push(item);
++		}
++	}
++
++	const last = merged.at(-1);
++	if (
++		!hasTools &&
++		last?.type === 'model' &&
++		last.response.some(
++			(part) => typeof part === 'object' && part !== null && part.type === 'functionCall'
++		)
++	) {
++		merged.push({
++			type: 'user',
++			text: 'All allocated tool turns have been used and tools are no longer available. Give your complete final answer now using only the information gathered above. Do not call any more tools.'
++		});
++	}
++
++	return merged;
+ }
+diff --git a/src/lib/server/providers/llamacpp/runtime.ts b/src/lib/server/providers/llamacpp/runtime.ts
+index 7315384..d660e23 100644
+--- a/src/lib/server/providers/llamacpp/runtime.ts
++++ b/src/lib/server/providers/llamacpp/runtime.ts
+@@ -14,6 +14,7 @@ import type {
+ import type { DownloadableModel, LocalModel } from '#lib/constants/local-models';
+ import type { LlamaGpuMode } from '#lib/types';
+ import { createLogger } from '#lib/server/logging';
++import { Gemma4GgufJinjaChatWrapper } from './gemma4-jinja-wrapper';
+ 
+ export type SupportedGpuType = Exclude<LlamaGpuMode, 'auto' | 'cpu'>;
+ 
+@@ -190,21 +191,54 @@ async function getRuntime(modelPath: string, gpu: LlamaGpuMode): Promise<Runtime
+ 	const { LlamaChat } = await loadNlc();
+ 	const llama = await getLlamaFor(gpu);
+ 	const model = await llama.loadModel({ modelPath });
+-	const context = await model.createContext({ contextSize: 'auto' });
+-	log.info('Chat model loaded', {
+-		backend: llama.gpu || 'cpu',
+-		contextTokens: context.contextSize,
+-		model: basename(modelPath),
+-		trainContextTokens: model.trainContextSize
+-	});
+-	const chat = new LlamaChat({
+-		contextSequence: context.getSequence(),
+-		autoDisposeSequence: false
+-	});
++	let context: LlamaContext | null = null;
++	try {
++		context = await model.createContext({ contextSize: 'auto' });
++		const chatWrapper = resolveChatWrapper(model);
++		log.info('Chat model loaded', {
++			backend: llama.gpu || 'cpu',
++			chatWrapper: chatWrapper === 'auto' ? 'auto' : chatWrapper.wrapperName,
++			contextTokens: context.contextSize,
++			model: basename(modelPath),
++			trainContextTokens: model.trainContextSize
++		});
++		const chat = new LlamaChat({
++			contextSequence: context.getSequence(),
++			autoDisposeSequence: false,
++			chatWrapper
++		});
++
++		state.runtime = { model, context, chat, modelPath, gpu };
++		return state.runtime;
++	} catch (error) {
++		await context?.dispose().catch(() => undefined);
++		await model.dispose().catch(() => undefined);
++		throw error;
++	}
++}
+ 
+-	state.runtime = { model, context, chat, modelPath, gpu };
++function resolveChatWrapper(model: LlamaModel): Gemma4GgufJinjaChatWrapper | 'auto' {
++	const ggufTemplate = (model.fileInfo.metadata?.tokenizer as Record<string, unknown> | undefined)
++		?.chat_template;
++	const isGemma4Template =
++		typeof ggufTemplate === 'string' &&
++		ggufTemplate.includes('<|tool_response>') &&
++		ggufTemplate.includes('<|channel>thought');
++	if (!isGemma4Template) return 'auto';
+ 
+-	return state.runtime;
++	try {
++		const wrapper = new Gemma4GgufJinjaChatWrapper(ggufTemplate, true);
++		if (!wrapper.hasSupportedJinjaRenderer()) {
++			log.warn(
++				'Gemma4GgufJinjaChatWrapper Jinja renderer unavailable in this node-llama-cpp version; falling back to auto'
++			);
++			return 'auto';
++		}
++		return wrapper;
++	} catch (error) {
++		log.warn('Failed to initialize Gemma4GgufJinjaChatWrapper; falling back to auto', {}, error);
++		return 'auto';
++	}
+ }
+ 
+ export function withChat<T>(
+-- 
+2.43.0
+

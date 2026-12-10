@@ -1,0 +1,381 @@
+From 72ce19e04545bed7ade2971a01f2cf73aeab92b6 Mon Sep 17 00:00:00 2001
+From: Jacob Willson <jacobwillson13@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 15:07:01 -0500
+Subject: [PATCH 8/9] Validate and clamp RAG tool integer arguments safely
+
+---
+ src/lib/server/tools/corpus-details.ts | 21 +++++---
+ src/lib/server/tools/read-chunks.ts    | 59 +++++++++++++++++++---
+ src/lib/server/tools/search.ts         | 48 ++++++++++++++----
+ src/lib/server/utils/values.ts         | 70 ++++++++++++++++++++++++--
+ 4 files changed, 171 insertions(+), 27 deletions(-)
+
+diff --git a/src/lib/server/tools/corpus-details.ts b/src/lib/server/tools/corpus-details.ts
+index d78ba8f..920438b 100644
+--- a/src/lib/server/tools/corpus-details.ts
++++ b/src/lib/server/tools/corpus-details.ts
+@@ -1,10 +1,11 @@
+ import type { AgentTool } from './types';
+ import { createToolResult } from './result';
+-import { clampInteger, readObject } from '../utils/values';
++import { clampIntegerWithReport, formatClampNote, readObject } from '../utils/values';
+ import { DocumentsRepository } from '../repositories/documents.repository';
+ 
+ const MAX_PAGE_SIZE = 200;
+ const DEFAULT_PAGE_SIZE = 100;
++const MAX_OFFSET = 1_000_000;
+ 
+ type CorpusDetailsData = {
+ 	totalDocuments: number;
+@@ -36,13 +37,14 @@ export const corpusDetailsTool: AgentTool<CorpusDetailsData> = {
+ 				offset: {
+ 					type: 'integer',
+ 					minimum: 0,
+-					description: 'Number of titles to skip, for paging through a large corpus. Defaults to 0.'
++					maximum: MAX_OFFSET,
++					description: `Number of titles to skip (integer between 0 and ${MAX_OFFSET}), for paging through a large corpus. Defaults to 0.`
+ 				},
+ 				limit: {
+ 					type: 'integer',
+ 					minimum: 1,
+ 					maximum: MAX_PAGE_SIZE,
+-					description: `Maximum number of titles to return per call. Defaults to ${DEFAULT_PAGE_SIZE}.`
++					description: `Maximum number of titles to return per call (integer between 1 and ${MAX_PAGE_SIZE}). Defaults to ${DEFAULT_PAGE_SIZE}.`
+ 				}
+ 			},
+ 			additionalProperties: false
+@@ -51,8 +53,10 @@ export const corpusDetailsTool: AgentTool<CorpusDetailsData> = {
+ 
+ 	async execute(argumentsValue, context) {
+ 		const args = readObject(argumentsValue);
+-		const offset = clampInteger(args.offset, 0, 1_000_000, 0);
+-		const limit = clampInteger(args.limit, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE);
++		const offsetResult = clampIntegerWithReport(args.offset, 0, MAX_OFFSET, 0);
++		const limitResult = clampIntegerWithReport(args.limit, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE);
++		const offset = offsetResult.value;
++		const limit = limitResult.value;
+ 		const documentIds =
+ 			Array.isArray(context.documentIds) && context.documentIds.length > 0
+ 				? context.documentIds
+@@ -65,6 +69,11 @@ export const corpusDetailsTool: AgentTool<CorpusDetailsData> = {
+ 			offset
+ 		});
+ 
++		const clampNotes = [
++			formatClampNote('offset', offsetResult, `allowed range: 0–${MAX_OFFSET}`),
++			formatClampNote('limit', limitResult, `allowed range: 1–${MAX_PAGE_SIZE}`)
++		].filter((note): note is string => note !== null);
++		const clampSuffix = clampNotes.length > 0 ? `; ${clampNotes.join('; ')}` : '';
+ 		const scopeNote = documentIds
+ 			? 'counts cover only the documents selected for this chat'
+ 			: 'counts cover every active document in the corpus';
+@@ -83,7 +92,7 @@ export const corpusDetailsTool: AgentTool<CorpusDetailsData> = {
+ 				title: document.title,
+ 				sourceType: document.sourceType
+ 			})),
+-			note: `titles are alphabetical; ${scopeNote}${pagingNote}`
++			note: `titles are alphabetical; ${scopeNote}${pagingNote}${clampSuffix}`
+ 		};
+ 
+ 		return createToolResult(data);
+diff --git a/src/lib/server/tools/read-chunks.ts b/src/lib/server/tools/read-chunks.ts
+index 63b916f..6aa9de3 100644
+--- a/src/lib/server/tools/read-chunks.ts
++++ b/src/lib/server/tools/read-chunks.ts
+@@ -1,12 +1,19 @@
+ import type { AgentTool } from './types';
+ import { createToolResult, sourceOutput } from './result';
+-import { clampInteger, clampText, compactText, readObject } from '../utils/values';
++import {
++	clampIntegerWithReport,
++	clampText,
++	compactText,
++	formatClampNote,
++	readObject
++} from '../utils/values';
+ import { ChunksRepository, type ChunkWindow } from '../repositories/chunks.repository';
+ import { describeChunkLocation } from '../rag/search/retrieve-rag-context';
+ import { RAG_CHUNK_CHARACTER_LIMIT } from '#lib/constants';
+ 
+ const MAX_WINDOW_CHUNKS = 8;
+ const DEFAULT_WINDOW_CHUNKS = 4;
++const MAX_CHUNK_POSITION = 1_000_000;
+ const MAX_PREVIEW_CHARS = 200;
+ 
+ type ReadChunksData = {
+@@ -65,11 +72,16 @@ export const readChunksTool: AgentTool<ReadChunksData> = {
+ 				},
+ 				start: {
+ 					type: 'integer',
+-					description: 'First chunk position to read. 1 is the first chunk of the document.'
++					minimum: 1,
++					maximum: MAX_CHUNK_POSITION,
++					description:
++						'First chunk position to read (integer between 1 and totalChunks). 1 is the first chunk of the document.'
+ 				},
+ 				end: {
+ 					type: 'integer',
+-					description: `Optional last position, inclusive. Defaults to a ${DEFAULT_WINDOW_CHUNKS}-chunk window starting at start. At most ${MAX_WINDOW_CHUNKS} chunks are returned per call.`
++					minimum: 1,
++					maximum: MAX_CHUNK_POSITION,
++					description: `Optional last position, inclusive (integer >= start; at most ${MAX_WINDOW_CHUNKS} chunks returned per call). Defaults to a ${DEFAULT_WINDOW_CHUNKS}-chunk window starting at start.`
+ 				}
+ 			},
+ 			required: ['document_id', 'start'],
+@@ -94,13 +106,16 @@ export const readChunksTool: AgentTool<ReadChunksData> = {
+ 			throw new Error('read_chunks: document is not in the current chat selection');
+ 		}
+ 
+-		const start = clampInteger(args.start, 1, 1_000_000, 1);
+-		const end = clampInteger(
++		const startResult = clampIntegerWithReport(args.start, 1, MAX_CHUNK_POSITION, 1);
++		const start = startResult.value;
++		const maxEnd = Math.min(MAX_CHUNK_POSITION, start + MAX_WINDOW_CHUNKS - 1);
++		const endResult = clampIntegerWithReport(
+ 			args.end,
+ 			start,
+-			start + MAX_WINDOW_CHUNKS - 1,
+-			start + DEFAULT_WINDOW_CHUNKS - 1
++			maxEnd,
++			Math.min(maxEnd, start + DEFAULT_WINDOW_CHUNKS - 1)
+ 		);
++		const end = endResult.value;
+ 
+ 		const window = await ChunksRepository.window(
+ 			documentId,
+@@ -112,6 +127,34 @@ export const readChunksTool: AgentTool<ReadChunksData> = {
+ 			throw new Error('read_chunks: unknown, inactive, or local-only document');
+ 		}
+ 
++		const clampNotes: string[] = [];
++		const startNote = formatClampNote(
++			'start',
++			{
++				value: window.start,
++				clamped: startResult.clamped || window.start !== start,
++				invalid: startResult.invalid
++			},
++			`valid range: 1–${window.totalChunks}`
++		);
++		if (startNote) clampNotes.push(startNote);
++		if (args.end !== undefined) {
++			const endNote = formatClampNote(
++				'end',
++				{
++					value: window.end,
++					clamped: endResult.clamped || window.end !== end,
++					invalid: endResult.invalid
++				},
++				`max ${MAX_WINDOW_CHUNKS} chunks per call within 1–${window.totalChunks}`
++			);
++			if (endNote) clampNotes.push(endNote);
++		}
++		const note =
++			clampNotes.length > 0
++				? `${clampNotes.join('; ')}; positions run 1..totalChunks in reading order`
++				: 'positions run 1..totalChunks in reading order';
++
+ 		const data: ReadChunksData = {
+ 			documentId: window.document.id,
+ 			title: window.document.title,
+@@ -124,7 +167,7 @@ export const readChunksTool: AgentTool<ReadChunksData> = {
+ 				chunkType: chunk.chunkType,
+ 				content: compactText(chunk.content, RAG_CHUNK_CHARACTER_LIMIT)
+ 			})),
+-			note: 'positions run 1..totalChunks in reading order'
++			note
+ 		};
+ 
+ 		return createToolResult(data, {
+diff --git a/src/lib/server/tools/search.ts b/src/lib/server/tools/search.ts
+index 6403375..392b8c6 100644
+--- a/src/lib/server/tools/search.ts
++++ b/src/lib/server/tools/search.ts
+@@ -12,19 +12,33 @@ import type { AgentTool } from './types';
+ import { createToolResult, sourceOutput } from './result';
+ import { DEFAULT_ASSISTANT_CONFIG } from '#lib/constants';
+ import { RetrievalMode } from '#lib/enums';
+-import { clampInteger, clampText, readObject } from '../utils/values';
++import {
++	clampInteger,
++	clampIntegerWithReport,
++	clampText,
++	formatClampNote,
++	readObject
++} from '../utils/values';
++
++const SEARCH_TOP_K_MIN = 1;
++const SEARCH_TOP_K_MAX = 20;
+ 
+ type SearchMode = RagRetrievalMode | 'all';
+ 
+-type SearchAllData = Awaited<ReturnType<typeof searchAllMethods>>;
++type SearchAllData = Awaited<ReturnType<typeof searchAllMethods>> & {
++	topK?: number;
++	note?: string;
++};
+ 
+ type SearchToolData =
+ 	| SearchAllData
+ 	| {
+ 			query: string;
+ 			searchType: RagRetrievalMode;
++			topK: number;
+ 			context: string;
+ 			sources: RagSource[];
++			note?: string;
+ 	  };
+ 
+ const SEARCH_MODES = new Set<SearchMode>([
+@@ -71,9 +85,9 @@ export const searchTool: AgentTool<SearchToolData> = {
+ 				},
+ 				top_k: {
+ 					type: 'integer',
+-					minimum: 1,
+-					maximum: 20,
+-					description: 'Optional number of chunks. Defaults to the configured search limit.'
++					minimum: SEARCH_TOP_K_MIN,
++					maximum: SEARCH_TOP_K_MAX,
++					description: `Optional number of chunks to return (integer between ${SEARCH_TOP_K_MIN} and ${SEARCH_TOP_K_MAX}). Defaults to the configured search limit.`
+ 				},
+ 				confidence: {
+ 					type: 'string',
+@@ -102,13 +116,20 @@ export const searchTool: AgentTool<SearchToolData> = {
+ 		const mode: SearchMode = SEARCH_MODES.has(requestedType as SearchMode)
+ 			? (requestedType as SearchMode)
+ 			: (context.retrievalMode ?? DEFAULT_ASSISTANT_CONFIG.retrievalMode);
+-		const maxTopK = clampInteger(context.maxSearchTopK, 1, 100, 20);
+-		const topK = clampInteger(
+-			args.top_k ?? context.ragTopK,
+-			1,
++		const maxTopK = clampInteger(context.maxSearchTopK, SEARCH_TOP_K_MIN, 100, SEARCH_TOP_K_MAX);
++		const defaultTopK = clampInteger(
++			context.ragTopK,
++			SEARCH_TOP_K_MIN,
+ 			maxTopK,
+ 			DEFAULT_ASSISTANT_CONFIG.ragTopK
+ 		);
++		const topKResult = clampIntegerWithReport(args.top_k, SEARCH_TOP_K_MIN, maxTopK, defaultTopK);
++		const topK = topKResult.value;
++		const clampNote = formatClampNote(
++			'top_k',
++			topKResult,
++			`allowed range: ${SEARCH_TOP_K_MIN}–${maxTopK}`
++		);
+ 		const documentIds = context.documentIds;
+ 		const includeLocalOnly = context.includeLocalOnly === true;
+ 		const confidence = SEARCH_CONFIDENCE_LEVELS.includes(args.confidence as SearchConfidence)
+@@ -116,7 +137,12 @@ export const searchTool: AgentTool<SearchToolData> = {
+ 			: undefined;
+ 
+ 		if (mode === 'all') {
+-			const data = await searchAllMethods({ query, topK, documentIds, includeLocalOnly });
++			const raw = await searchAllMethods({ query, topK, documentIds, includeLocalOnly });
++			const data: SearchAllData = {
++				...raw,
++				topK,
++				...(clampNote ? { note: clampNote } : {})
++			};
+ 
+ 			const positions = await getChunkPositions(data.hybrid);
+ 			const sources = buildSources(data.hybrid, positions);
+@@ -140,7 +166,9 @@ export const searchTool: AgentTool<SearchToolData> = {
+ 		const data = {
+ 			query,
+ 			searchType: result.mode,
++			topK,
+ 			...(confidence ? { confidence } : {}),
++			...(clampNote ? { note: clampNote } : {}),
+ 			context: result.contextBlock || emptyMessage,
+ 			sources: result.sources
+ 		};
+diff --git a/src/lib/server/utils/values.ts b/src/lib/server/utils/values.ts
+index 4280b6b..6b0bd75 100644
+--- a/src/lib/server/utils/values.ts
++++ b/src/lib/server/utils/values.ts
+@@ -3,15 +3,79 @@ export function readObject(value: unknown): Record<string, unknown> {
+ 	return value as Record<string, unknown>;
+ }
+ 
++const NUMERIC_STRING_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
++
++function parseStrictNumber(value: unknown): number | null {
++	if (typeof value === 'number') {
++		return Number.isFinite(value) ? value : null;
++	}
++	if (typeof value === 'string') {
++		const trimmed = value.trim();
++		if (!trimmed || !NUMERIC_STRING_PATTERN.test(trimmed)) return null;
++		const parsed = Number(trimmed);
++		return Number.isFinite(parsed) ? parsed : null;
++	}
++	return null;
++}
++
+ export function clampInteger(
+ 	value: unknown,
+ 	minimum: number,
+ 	maximum: number,
+ 	fallback: number
+ ): number {
+-	const number = typeof value === 'number' ? value : Number(value);
+-	if (!Number.isFinite(number)) return fallback;
+-	return Math.min(maximum, Math.max(minimum, Math.floor(number)));
++	const parsed = parseStrictNumber(value);
++	const boundedFallback = Math.min(maximum, Math.max(minimum, Math.floor(fallback)));
++	if (parsed === null) return boundedFallback;
++	return Math.min(maximum, Math.max(minimum, Math.floor(parsed)));
++}
++
++export type ClampedIntegerResult = {
++	value: number;
++	clamped: boolean;
++	invalid: boolean;
++};
++
++/**
++ * Clamps an optional integer tool argument into [minimum, maximum] and reports
++ * whether an explicitly supplied value was invalid (non-numeric, non-finite,
++ * boolean, object, or array) or had to be clamped/floored into range.
++ */
++export function clampIntegerWithReport(
++	value: unknown,
++	minimum: number,
++	maximum: number,
++	fallback: number
++): ClampedIntegerResult {
++	const boundedFallback = Math.min(maximum, Math.max(minimum, Math.floor(fallback)));
++	if (value === undefined || value === null || value === '') {
++		return { value: boundedFallback, clamped: false, invalid: false };
++	}
++
++	const parsed = parseStrictNumber(value);
++	if (parsed === null) {
++		return { value: boundedFallback, clamped: true, invalid: true };
++	}
++
++	const floored = Math.floor(parsed);
++	const clampedValue = Math.min(maximum, Math.max(minimum, floored));
++	return {
++		value: clampedValue,
++		clamped: clampedValue !== parsed,
++		invalid: false
++	};
++}
++
++export function formatClampNote(
++	name: string,
++	result: ClampedIntegerResult,
++	rangeText: string
++): string | null {
++	if (!result.clamped) return null;
++	if (result.invalid) {
++		return `${name} was invalid and defaulted to ${result.value} (${rangeText})`;
++	}
++	return `${name} was clamped to ${result.value} (${rangeText})`;
+ }
+ 
+ export function clampText(value: unknown, maximumLength: number, fallback = ''): string {
+-- 
+2.43.0
+
