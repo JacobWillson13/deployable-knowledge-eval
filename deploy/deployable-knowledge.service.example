@@ -1,0 +1,28 @@
+[Unit]
+Description=Deployable Knowledge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<USERNAME>
+Group=<GROUP>
+
+WorkingDirectory=<INSTALL_DIR>
+
+Environment="HOME=<HOME_DIR>"
+Environment="PATH=<NODE_BIN_DIR>:/usr/local/bin:/usr/bin:/bin"
+Environment="NODE_ENV=production"
+Environment="HOST=127.0.0.1"
+Environment="PORT=5173"
+Environment="DK_MIGRATIONS_DIR=<INSTALL_DIR>/drizzle"
+# Enable CUDA acceleration when node-llama-cpp was compiled with --gpu cuda
+Environment="DK_LLAMA_GPU=auto"
+
+ExecStart=<NODE_BIN_DIR>/node <INSTALL_DIR>/build/index.js
+
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

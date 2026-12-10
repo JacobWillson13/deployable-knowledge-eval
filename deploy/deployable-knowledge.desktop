@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Deployable Knowledge
+Comment=Research and Document Management
+Exec=xdg-open http://localhost:5173
+Icon=accessories-text-editor
+Terminal=false
+Type=Application
+Categories=Office;Science;
+StartupNotify=true
