@@ -1,0 +1,4 @@
+point,arm,n_qs,mean_kf,mean_recall,mean_precision,mean_cost_cached,mean_cost_no_disc,mean_wall_s,mean_turns
+6 turns (L6),L6,7,0.9762,0.9985,0.9733,0.732,1.3232,172.0,6.9
+20 turns (G1 avg),G1,7,0.9673,0.9985,0.9795,0.7869,3.4062,219.2,11.0
+40 turns (L40),L40,7,0.9286,1.0,0.9746,1.3104,4.4552,227.5,11.9
