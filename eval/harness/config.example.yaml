@@ -1,0 +1,137 @@
+# Example configuration — copy to config.yaml and set environment variables:
+#   export DK_EVAL_ROOT=/path/to/your/eval-workspace
+#   export GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+# Note: corpus/question-set files are not distributed in this repository.
+
+# Deployable Knowledge (DK) Evaluation Harness Configuration
+
+inputs:
+  questions_jsonl: ${DK_EVAL_ROOT}/inputs/questions.jsonl
+  tiers_csv: ${DK_EVAL_ROOT}/inputs/tiers.csv
+  doc_map_csv: ${DK_EVAL_ROOT}/instances/doc_map.csv
+  runs_dir: ${DK_EVAL_ROOT}/runs
+
+instances:
+  nomic:
+    base_url: http://127.0.0.1:5191
+    working_dir: ${DK_EVAL_ROOT}/instances/eval-nomic
+    start_script: ${DK_EVAL_ROOT}/instances/eval-nomic/start.sh
+    stop_script: ${DK_EVAL_ROOT}/instances/eval-nomic/stop.sh
+    status_script: ${DK_EVAL_ROOT}/instances/eval-nomic/status.sh
+  gemini:
+    base_url: http://127.0.0.1:5192
+    working_dir: ${DK_EVAL_ROOT}/instances/eval-gemini
+    start_script: ${DK_EVAL_ROOT}/instances/eval-gemini/start.sh
+    stop_script: ${DK_EVAL_ROOT}/instances/eval-gemini/stop.sh
+    status_script: ${DK_EVAL_ROOT}/instances/eval-gemini/status.sh
+
+tiers:
+  core10:
+    tag: tier_core10
+  t100:
+    tag: tier_t100
+  full:
+    tag: tier_full
+
+arms:
+  A1:
+    description: "eval-nomic + Gemma 4 26B A4B @ 8192 (local CUDA)"
+    instance: nomic
+    provider_kind: llamacpp
+    model: gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+    reasoning_budget: 8192
+    is_local_gemma: true
+  A2:
+    description: "eval-gemini + Gemma 4 26B A4B @ 8192 (local CUDA)"
+    instance: gemini
+    provider_kind: llamacpp
+    model: gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+    reasoning_budget: 8192
+    is_local_gemma: true
+  A3:
+    description: "eval-nomic + gemini-4-carbon @ 8192 (HIGH)"
+    instance: nomic
+    provider_kind: vertex
+    model: gemini-4-carbon
+    reasoning_budget: 8192
+    is_local_gemma: false
+  A4:
+    description: "eval-gemini + gemini-4-carbon @ 8192 (HIGH)"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-4-carbon
+    reasoning_budget: 8192
+    is_local_gemma: false
+  A5:
+    description: "eval-gemini + gemini-4-neon @ 16384 (XHIGH)"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-4-neon
+    reasoning_budget: 16384
+    is_local_gemma: false
+
+chat_defaults:
+  rag_top_k: 5
+  agent_max_turns: 6
+  max_tokens: 4096
+  temperature: 0.2
+  top_k: 8
+  prompt_template_id: null
+  persona: ""
+  enabled_tools:
+    - corpus_details
+    - get_datetime
+    - read_chunks
+    - search
+
+concurrency:
+  gemma_max_concurrent: 1
+  restart_instance_after_gemma_block: true
+  vertex_max_concurrent: 4
+  parallel_vertex_with_gemma: true
+  request_timeout_seconds: 600
+
+default_plan:
+  tools_off:
+    arms: [A1, A2, A3, A4, A5]
+    tiers: [core10, t100, full]
+    groups: null
+  tools_on:
+    arms: [A1, A4, A5]
+    tiers: [full]
+    groups: [multi_doc, rag_hostile, robustness]
+
+# Pricing in USD per 1,000,000 tokens (thinking tokens are billed at the output rate).
+# Fill in gemini-3.5-flash and gemini-embedding-2 rates when finalized.
+pricing_per_1m_tokens:
+  gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf:
+    input: 0.0
+    output: 0.0
+  gemini-4-carbon:
+    input: 4.0
+    output: 20.0
+  gemini-4-neon:
+    input: 3.0
+    output: 15.0
+  gemini-3.5-flash:
+    input: 0.0   # placeholder: fill in USD / 1M input tokens
+    output: 0.0  # placeholder: fill in USD / 1M output+thinking tokens
+  gemini-embedding-2:
+    input: 0.0   # placeholder: fill in USD / 1M input tokens
+    output: 0.0
+
+judge:
+  model: gemini-3.5-flash
+  vertex_base_url: https://aiplatform.us.rep.googleapis.com/v1beta1/projects/${GOOGLE_CLOUD_PROJECT}/locations/us
+  thinking_level: HIGH
+  response_mime_type: application/json
+  max_output_tokens: 8192
+  max_concurrency: 4
+  max_retries: 3
+
+grading:
+  fuzzy_match_threshold: 78.0
+  citation_fuzzy_threshold: 75.0
+  blind_sample_size: 60
+  bootstrap_resamples: 2000
+  bootstrap_seed: 42

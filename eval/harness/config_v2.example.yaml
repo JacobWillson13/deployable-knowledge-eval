@@ -1,0 +1,213 @@
+# Example configuration — copy to config_v2.yaml and set environment variables:
+#   export DK_EVAL_ROOT=/path/to/your/eval-workspace
+#   export GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+# Note: corpus/question-set files are not distributed in this repository.
+
+# Deployable Knowledge (DK) Evaluation Harness Configuration — qset_v2 (Pilot 2+)
+
+inputs:
+  questions_v2_jsonl: ${DK_EVAL_ROOT}/qset_v2/final/questions_v2.jsonl
+  metadata_csv: ${DK_EVAL_ROOT}/qset_v2/raw/metadata.csv
+  doc_map_csv: ${DK_EVAL_ROOT}/instances/doc_map.csv
+  fulltext_jsonl_gz: ${DK_EVAL_ROOT}/qset_v2/raw/fulltext.jsonl.gz
+  runs_dir: ${DK_EVAL_ROOT}/runs
+
+instances:
+  nomic:
+    base_url: http://127.0.0.1:5191
+    working_dir: ${DK_EVAL_ROOT}/instances/eval-nomic
+    start_script: ${DK_EVAL_ROOT}/instances/eval-nomic/start.sh
+    stop_script: ${DK_EVAL_ROOT}/instances/eval-nomic/stop.sh
+    status_script: ${DK_EVAL_ROOT}/instances/eval-nomic/status.sh
+  gemini:
+    base_url: http://127.0.0.1:5192
+    working_dir: ${DK_EVAL_ROOT}/instances/eval-gemini
+    start_script: ${DK_EVAL_ROOT}/instances/eval-gemini/start.sh
+    stop_script: ${DK_EVAL_ROOT}/instances/eval-gemini/stop.sh
+    status_script: ${DK_EVAL_ROOT}/instances/eval-gemini/status.sh
+
+chat_defaults:
+  # Local llama.cpp defaults; Vertex Gemini 3+ arms below omit these (set null)
+  # because the Vertex provider uses fixed 64,000 maxOutputTokens (2,048 for titles)
+  # and omits temperature/topK for Gemini 3+ to match the evaluated build.
+  max_tokens: 4096
+  temperature: 0.2
+  top_k: 8
+  prompt_template_id: null
+  persona: ""
+  search_type: hybrid
+  agent_enabled_tools:
+    - corpus_details
+    - get_datetime
+    - read_chunks
+    - search
+
+# Named v2 arm configs (Pilot 2 arms P1, P2, P2c, P3, P4, P5)
+arms:
+  P1:
+    description: "eval-nomic + Gemma 4 26B A4B (local), default mode, rag_top_k=15, reasoning=2048"
+    instance: nomic
+    provider_kind: llamacpp
+    model: gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+    mode: default
+    rag_top_k: 15
+    agent_max_turns: 1
+    reasoning_budget: 2048
+    search_type: hybrid
+    is_local_gemma: true
+    env_overrides: {}
+  P2:
+    description: "eval-gemini + gemini-4-neon, agent mode, 20 turns, search top_k=15, reasoning=16384 (XHIGH), ctx=1M"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-4-neon
+    mode: agent
+    max_tokens: null
+    temperature: null
+    top_k: null
+    rag_top_k: 15
+    agent_max_turns: 20
+    reasoning_budget: 16384
+    search_type: hybrid
+    is_local_gemma: false
+    env_overrides:
+      DK_VERTEX_CONTEXT_WINDOW: "1000000"
+  P2c:
+    description: "eval-gemini + gemini-4-neon, agent mode, 20 turns, search top_k=15, reasoning=16384 (XHIGH), ctx=200k"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-4-neon
+    mode: agent
+    max_tokens: null
+    temperature: null
+    top_k: null
+    rag_top_k: 15
+    agent_max_turns: 20
+    reasoning_budget: 16384
+    search_type: hybrid
+    is_local_gemma: false
+    default_questions:
+      - v2_03
+      - v2_05
+    env_overrides:
+      DK_VERTEX_CONTEXT_WINDOW: "200000"
+  P3:
+    description: "eval-gemini + gemini-4-hydrogen, agent mode, 20 turns, search top_k=15, reasoning=8192 (HIGH), ctx=1M"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-4-hydrogen
+    mode: agent
+    max_tokens: null
+    temperature: null
+    top_k: null
+    rag_top_k: 15
+    agent_max_turns: 20
+    reasoning_budget: 8192
+    search_type: hybrid
+    is_local_gemma: false
+    env_overrides:
+      DK_VERTEX_CONTEXT_WINDOW: "1000000"
+  P4:
+    description: "eval-gemini + gemini-3.5-flash, agent mode, 20 turns, search top_k=15, reasoning=8192 (HIGH), ctx=1M"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-3.5-flash
+    mode: agent
+    max_tokens: null
+    temperature: null
+    top_k: null
+    rag_top_k: 15
+    agent_max_turns: 20
+    reasoning_budget: 8192
+    search_type: hybrid
+    is_local_gemma: false
+    env_overrides:
+      DK_VERTEX_CONTEXT_WINDOW: "1000000"
+  P5:
+    description: "eval-gemini + gemini-3.8-flash, agent mode, 20 turns, search top_k=15, reasoning=8192 (HIGH), ctx=1M"
+    instance: gemini
+    provider_kind: vertex
+    model: gemini-3.8-flash
+    mode: agent
+    max_tokens: null
+    temperature: null
+    top_k: null
+    rag_top_k: 15
+    agent_max_turns: 20
+    reasoning_budget: 8192
+    search_type: hybrid
+    is_local_gemma: false
+    env_overrides:
+      DK_VERTEX_CONTEXT_WINDOW: "1000000"
+
+pilot_questions:
+  - v2_01
+  - v2_03
+  - v2_05
+  - v2_09
+  - v2_17
+  - v2_20
+  - v2_26
+  - v2_31
+
+limits:
+  question_timeout_seconds: 900
+  max_timeout_retries: 0
+  max_error_retries: 1
+  # User-set safety caps (USD); adjust for your own runs.
+  spend_cap_usd: 10.0
+  per_question_cost_cap_usd: 10.0
+  vertex_max_concurrent: 2
+  gemma_max_concurrent: 1
+  restart_instance_after_gemma_block: true
+
+# Pricing in USD per 1,000,000 tokens (thinking tokens billed at output rate).
+# Where cached_input is null (unknown), 10% of input rate is used and flagged as estimated.
+pricing_per_1m_tokens:
+  gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf:
+    input: 0.0
+    output: 0.0
+    cached_input: 0.0
+    cached_estimated: false
+  gemini-4-neon:
+    input: 3.0
+    output: 15.0
+    cached_input: null
+    cached_estimated: true
+  gemini-4-hydrogen:
+    input: 1.50
+    output: 7.50
+    cached_input: 0.075
+    cached_estimated: false
+  gemini-3.5-flash:
+    input: 1.50
+    output: 9.0
+    cached_input: null
+    cached_estimated: true
+  gemini-3.8-flash:
+    input: 0.75
+    output: 3.75
+    cached_input: null
+    cached_estimated: true
+  gemini-4-carbon:
+    input: 4.0
+    output: 20.0
+    cached_input: null
+    cached_estimated: true
+
+judge:
+  model: gemini-3.5-flash
+  vertex_base_url: https://aiplatform.us.rep.googleapis.com/v1beta1/projects/${GOOGLE_CLOUD_PROJECT}/locations/us
+  thinking_level: HIGH
+  response_mime_type: application/json
+  max_output_tokens: 65536
+  max_concurrency: 6
+  max_retries: 3
+
+grading:
+  confident_match_threshold: 86.0
+  disambiguate_min_score: 40.0
+  # Example count-question ground-truth mapping (replace with your own question IDs and expected counts):
+  count_questions:
+    example_count_q1: 10
+    example_count_q2: 5
