@@ -1,0 +1,6 @@
+-r ../eval/harness/requirements.txt
+huggingface-hub>=0.25
+numpy>=1.26
+pandas>=2.2
+sentence-transformers>=3.0
+torch>=2.3
