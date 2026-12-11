@@ -1,0 +1,9 @@
+# Source: docs/EVALUATION.md, §6 tool-call trace table (all agent turns)
+arm,multi_call_pct,denominator,source
+G1,96.0,all agent turns in completed final-run traces,docs/EVALUATION.md:285 (6. Why agents win: trace analysis)
+G5,96.0,all agent turns in completed final-run traces,docs/EVALUATION.md:286 (6. Why agents win: trace analysis)
+G3,95.0,all agent turns in completed final-run traces,docs/EVALUATION.md:287 (6. Why agents win: trace analysis)
+G2,45.0,all agent turns in completed final-run traces,docs/EVALUATION.md:288 (6. Why agents win: trace analysis)
+G4,20.0,all agent turns in completed final-run traces,docs/EVALUATION.md:289 (6. Why agents win: trace analysis)
+G9,0.0,all agent turns in completed final-run traces,docs/EVALUATION.md:290 (6. Why agents win: trace analysis)
+G7,0.0,all agent turns in completed final-run traces,docs/EVALUATION.md:291 (6. Why agents win: trace analysis)

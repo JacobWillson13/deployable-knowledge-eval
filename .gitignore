@@ -27,3 +27,8 @@ data/
 .svelte-kit/
 build/
 dist/
+
+# Figure environment and local visual checks
+.venv-figs/
+docs/figures/*.png
+!docs/figures/social-preview.png

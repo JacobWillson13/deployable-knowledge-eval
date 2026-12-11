@@ -1,0 +1,10 @@
+# Source: docs/EVALUATION.md, §6 evidence-retrieved table (16 gold-evidence qset_v2 questions)
+setup,setup_group,evidence_pct,n_questions,source
+G1,G1 Hydrogen agent,100.0,16,docs/EVALUATION.md:297 (6. Why agents win: trace analysis)
+G5,"G5 Hydrogen agent, Nomic",95.0,16,docs/EVALUATION.md:298 (6. Why agents win: trace analysis)
+G3,G3 Neon agent,92.5,16,docs/EVALUATION.md:299 (6. Why agents win: trace analysis)
+G2,G2 3.8 Flash agent,85.0,16,docs/EVALUATION.md:300 (6. Why agents win: trace analysis)
+G4,G4 3.5 Flash agent,80.0,16,docs/EVALUATION.md:301 (6. Why agents win: trace analysis)
+G6,G6 / G9 Gemma 26B agent,57.5,16,docs/EVALUATION.md:302 (6. Why agents win: trace analysis)
+D4,"D4 / D5 default, Gemini embeddings",45.0,16,docs/EVALUATION.md:303 (6. Why agents win: trace analysis)
+D1,"D1 to D3 default, Nomic embeddings",37.5,16,docs/EVALUATION.md:304 (6. Why agents win: trace analysis)

@@ -14,11 +14,13 @@ All empirical results in `docs/` and `results/` were measured on **about 520 pub
 | --- | --- |
 | Agent mode is the largest single improvement | Same model, agent vs default: +32.6 pts (Gemini 4 Hydrogen), +30.9 (Gemini 3.8 Flash), +13.8 (Gemma 4 26B) |
 | Best configuration found | Hydrogen in agent mode: 97 to 99% key-fact score on 33 hard questions, 99%+ list recall, about $0.60 per question, about 2 minutes median |
-| Retrieval, not reading, is the bottleneck | 75 to 96% of missed facts were never retrieved; given the right passages, even Gemma 4 4B covered 91.8% of facts |
+| Retrieval coverage varies by setup | On the 16 gold-evidence questions of qset_v2, Hydrogen agent retrieved 100% of gold-fact evidence; default mode retrieved 37.5 to 45% |
 | DK's shipped reranker hurts strong embeddings | Reciprocal rank fusion (RRF) instead of the cross-encoder: +5.1 pts default-mode answer quality [+0.3, +9.8], +11.4 pts list recall, about 6.7x faster search |
 | Agent cost is a software problem | Stock DK broke Vertex prompt caching; the fix cut agent-mode cost by about 63% at list prices |
 | Cloud embeddings stop mattering in agent mode | Gemini minus Nomic embeddings in agent mode: -2.2 pts [-5.6, 0.0] |
-| Small local models read well but cannot search | Gemma 4 4B: 91.8% with perfect passages, 44.0% in agent mode; it stops after one search |
+| Small local agents stop searching early | On qset_v2, Gemma 4B and 2B stopped after one search in 17 and 18 of 33 runs; no Gemma run made two calls in one turn |
+
+On the separate v1 oracle test (q01–q37, n=37 questions, two passes / 74 runs per model), supplied correct passages yielded 91.8% key-fact coverage for Gemma 4B and 85.5% for Gemma 2B. The same v1 set and n=37 were used for Gemma 26B (92.0%), Carbon (98.0%), and Neon (97.5%); see [FINAL_REPORT.md §8](docs/FINAL_REPORT.md#8-oracle-passage-test-results-v1-q01q37-option-1-gold-context).
 
 *Brackets are 95% paired bootstrap confidence intervals over questions. Full narrative and appendices: [`docs/EVALUATION.md`](docs/EVALUATION.md).*
 

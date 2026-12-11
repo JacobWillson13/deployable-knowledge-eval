@@ -14,11 +14,11 @@ This document tells the whole story in order: what was built, how the evaluation
 | --- | --- |
 | Agent mode is the largest single improvement | Same model, agent vs default: +32.6 pts (Gemini 4 Hydrogen), +30.9 (Gemini 3.8 Flash), +13.8 (Gemma 4 26B) |
 | Best configuration found | Hydrogen in agent mode: 97 to 99% key-fact score on 33 hard questions, 99%+ list recall, about $0.60 per question, about 2 minutes median |
-| Retrieval, not reading, is the bottleneck | 75 to 96% of missed facts were never retrieved; given the right passages, even Gemma 4 4B covered 91.8% of facts |
+| Retrieval coverage varies by setup | On the 16 gold-evidence questions of qset_v2, Hydrogen agent retrieved 100% of gold-fact evidence; default mode retrieved 37.5 to 45% |
 | DK's shipped reranker hurts strong embeddings | Reciprocal rank fusion (RRF) instead of the cross-encoder: +5.1 pts default-mode answer quality [+0.3, +9.8], +11.4 pts list recall, about 6.7x faster search |
 | Agent cost is a software problem | Stock DK broke Vertex prompt caching; the fix cut agent-mode cost by about 63% at list prices |
 | Cloud embeddings stop mattering in agent mode | Gemini minus Nomic embeddings in agent mode: -2.2 pts [-5.6, 0.0] |
-| Small local models read well but cannot search | Gemma 4 4B: 91.8% with perfect passages, 44.0% in agent mode; it stops after one search |
+| Small local agents stop searching early | On qset_v2, Gemma 4B and 2B stopped after one search in 17 and 18 of 33 runs; no Gemma run made two calls in one turn |
 
 Brackets are 95% paired bootstrap confidence intervals over questions.
 
@@ -160,7 +160,7 @@ Detailed tables: [`history/round1_report.md`](history/round1_report.md).
 
 ### Round 2: why answers miss facts
 
-- **Oracle test.** Each model was handed exactly the gold passages. Gemma 26B covered 92.0% of facts, Carbon 98.0%, Neon 97.5%. Even with perfect passages Gemma drops about 6% of the facts it was handed; Carbon drops none.
+- **Oracle test (v1, q01–q37; n=37 questions, two passes / 74 runs per model).** With the correct passages supplied, Gemma 26B covered 92.0% of key facts, Carbon 98.0%, and Neon 97.5%. Gemma omitted about 6% of facts present in its supplied context; Carbon omitted none.
 - **Miss attribution.** 75 to 85% of Gemma's misses and 89 to 96% of Carbon's and Neon's were search misses. Gemini embeddings cut search misses by 20 to 33% on the larger libraries.
 - **Semantic-only search was the wrong call.** Round 1's passage hit rates suggested dropping hybrid for semantic-only with Gemini embeddings. Re-running with semantic-only lowered key-fact recall in all six configurations tested. Answers often need several specific numbers, and keyword matching pins those passages. Lesson: score facts against what the model actually received, not passage hit rates.
 - **Gemma's agent failure is a format bug, not a budget problem.** node-llama-cpp's built-in Gemma 4 chat format writes tool results and turn boundaries differently from the chat template inside the Gemma GGUF file. After the first search Gemma receives malformed input and loops.
@@ -204,7 +204,7 @@ Detailed pilot tables: [`history/pilot1_report.md`](history/pilot1_report.md) (p
 
 ## 5. Final results
 
-674 answers across 16 setups, plus 148 oracle runs. Default mode sent 15 passages; agent mode allowed 15 results per search and 20 turns. Vertex agent setups used a 1M window with the caching fix.
+674 qset_v2 answers across 16 setups (33 questions; seven-question turn-ladder subsets), plus a separate 148-run oracle test on v1 q01–q37 (n=37 questions, two passes each for Gemma 4B and 2B). Default mode sent 15 passages; agent mode allowed 15 results per search and 20 turns. Vertex agent setups used a 1M window with the caching fix.
 
 ### Headline
 
@@ -236,7 +236,8 @@ Mean key-fact score with 95% bootstrap CI, after the post-run corrections listed
 - **Models in agent mode:** Hydrogen vs 3.8 Flash +4.8 [+1.3, +9.1]; vs Neon +2.1 [-3.6, +9.9]; vs 3.5 Flash +18.6 [+10.7, +27.3].
 - **Local context window:** Gemma 26B agent at 131k vs 32k, +7.4 [+1.7, +13.7].
 - **Model size:** in agent mode, Gemma 26B vs 4B +18.8 [+9.4, +28.2]. In default mode, 26B, 4B and 2B are statistically indistinguishable.
-- **Oracle passages:** Gemma 4B 91.8%, 2B 85.5%, 26B 92.0%, Carbon 98.0%, Neon 97.5%. The 4B reads as well as the 26B; its agent-mode gap is search orchestration.
+- **Separate oracle test (v1 q01–q37, n=37 questions, two passes / 74 runs per model):** with the correct passages supplied, Gemma 4B covered 91.8% of key facts and Gemma 2B 85.5%. The Round 2 oracle test used the same v1 q01–q37 set and n=37: Gemma 26B covered 92.0%, Carbon 98.0%, and Neon 97.5% ([FINAL_REPORT.md §8](FINAL_REPORT.md#8-oracle-passage-test-results-v1-q01q37-option-1-gold-context)). These are v1 results only.
+- **Small-model search behavior (qset_v2, n=33 questions per small-model setup):** Gemma 4B and 2B stopped after one search in 17 and 18 of 33 runs, respectively. No Gemma run made two tool calls in one turn. These v2 traces describe search behavior independently of the v1 oracle test.
 
 ### Score by question group
 
@@ -396,9 +397,9 @@ Issue write-ups with reproductions: [`upstream-issues.md`](upstream-issues.md).
 
 | # | Finding | Evidence |
 | --- | --- | --- |
-| 1 | Retrieval, not reading, is the bottleneck | 75 to 96% of misses never retrieved; oracle scores 85.5 to 98% for every model; strong agents retrieved all evidence |
+| 1 | Retrieval coverage varies by setup | On the 16 gold-evidence qset_v2 questions, Hydrogen agent retrieved 100% of gold-fact evidence; default mode retrieved 37.5 to 45% |
 | 2 | Agent mode is the largest single improvement | +32.6, +30.9 and +13.8 pts over default mode on the same model |
-| 3 | Vertex answer models beat Gemma by about 6 pts given the same passages | Rounds 1 and 2; oracle CI +2.4 to +9.8 |
+| 3 | Carbon covers more facts than Gemma 26B given the same passages | Round 2 oracle test on v1 q01–q37 (n=37 questions, two passes each): Carbon 98.0%, Gemma 26B 92.0%; paired difference +6.0 pts [+2.4, +9.8] |
 | 4 | Gemini embeddings are far better alone, but the gain depends on how search combines them | +17.9 to +27 pts semantic-only; erased by the reranker; restored by RRF; no gain in agent mode |
 | 5 | DK's shipped reranker hurts strong embeddings on this corpus | Phase 1 retrieval; fp32 reference worse still; +5.1 pts default-mode answers with RRF |
 | 6 | More passages per answer is the cheapest default-mode gain | 5 to 15 passages: local +15.7 pts |
@@ -406,7 +407,7 @@ Issue write-ups with reproductions: [`upstream-issues.md`](upstream-issues.md).
 | 8 | Default mode presents cited references as collection papers; agent mode does not | Gemma 80 times, agents 0 |
 | 9 | Agent cost is a software problem as much as a model problem | Caching broken in stock DK; trimming breaks caching |
 | 10 | Six to eight turns is enough for strong agents | Turn ladder; all evidence seen by turn 6 |
-| 11 | Small local models read well but cannot orchestrate search | Gemma 4B: oracle 91.8%, agent 44.0% |
+| 11 | Small local agents stop searching early | On qset_v2, Gemma 4B and 2B stopped after one search in 17 and 18 of 33 runs; no Gemma run made two calls in one turn |
 | 12 | Metadata questions belong in a catalog, not RAG | Cost-guard aborts, runs reading hundreds of passages, answers from model memory |
 
 ---
