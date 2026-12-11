@@ -4,8 +4,8 @@ From the repository root, create an isolated environment and render both themes:
 
 ```sh
 python3 -m venv .venv-figs
-.venv-figs/bin/python -m pip install -r figures/requirements.txt
-.venv-figs/bin/python figures/make_figures.py
+.venv-figs/bin/python -m pip install -r scripts/figures/requirements.txt
+.venv-figs/bin/python scripts/figures/make_figures.py
 ```
 
 The pinned environment was verified with Python 3.15.0. The script uses the

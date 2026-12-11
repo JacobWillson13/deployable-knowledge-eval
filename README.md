@@ -105,7 +105,7 @@ Avoid Gemini 3.5 Flash (it stated metadata from its own memory as fact), avoid p
 | [`benchmarks/hybrid-search/`](benchmarks/hybrid-search/) | Search bench and end-to-end retrieval tests (research-quality code) |
 | [`analysis/trace/`](analysis/trace/) | Agent trace analysis scripts |
 | [`results/`](results/) | Aggregate results as CSV |
-| [`figures/`](figures/README.md) | Script that regenerates every figure from `results/` |
+| [`scripts/figures/`](scripts/figures/README.md) | Script that regenerates every figure from `results/` |
 | [`docs/`](docs/EVALUATION.md) | Full evaluation narrative, run reports, history, upstream issue drafts |
 
 ## Using the patches

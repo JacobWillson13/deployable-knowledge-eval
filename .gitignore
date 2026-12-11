@@ -4,6 +4,7 @@ node_modules/
 venv/
 __pycache__/
 *.py[cod]
+*.pyc
 
 # Databases, binary caches, and local data
 *.db
@@ -30,5 +31,8 @@ dist/
 
 # Figure environment and local visual checks
 .venv-figs/
-docs/figures/*.png
+docs/figures/*-light.png
+docs/figures/*-dark.png
 !docs/figures/social-preview.png
+figures-report.md
+showcase-report.md
