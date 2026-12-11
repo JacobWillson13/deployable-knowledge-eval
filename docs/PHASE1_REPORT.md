@@ -5,7 +5,7 @@
 ## Executive Summary
 
 1. **Why Gemini embeddings did not beat Nomic in Step 6**: On raw `semantic` search, `gemini-embedding-2` decisively beats `nomic-embed-text-v1.5` by **+17.9 pts Hit@5** (`0.4439` vs `0.2647`), **+16.5 pts Hit@20** (`0.6581` vs `0.4933`), and **+10.2 pts MRR@20** (`0.2744` vs `0.1724`). However, DK's current hybrid pipeline feeds the union of semantic and BM25 candidates through the `ettin-32m` cross-encoder, which drags `eval-gemini` **down** to `0.3069` Hit@5 at `topK=50` (`0.3265` at `topK=20`), completely erasing Gemini's advantage over `eval-nomic` (`0.3079` at `topK=50`, `0.3265` at `topK=20`).
-2. **Do Gemini embeddings beat Nomic under any hybrid variant? YES — decisively under RRF (no cross-encoder).** Under `rrf_floor0` (`topK=20`), `eval-gemini` reaches **0.4150 Hit@5**, **0.5407 Hit@10**, **0.6519 Hit@20**, and **0.2609 MRR@20** — beating `eval-nomic` `rrf_floor0` by **+12.77 pts Hit@5**, **+11.02 pts Hit@10**, **+7.83 pts Hit@20**, and **+7.12 pts MRR@20** (95% question-clustered bootstrap CIs strictly > 0 for Hit@5, Hit@10, and MRR@20; Hit@20 lower bound touches `0.0000`, `[+0.0000, +0.1510]` — see Table 4.3), and beating `eval-nomic`'s best reranked config (`rerank_ettin_floor0`) by **+8.85 pts Hit@5** and **+7.52 pts Hit@20**, while cutting median query latency **6.7×** (`1868 ms → 278 ms`).
+2. **Do Gemini embeddings beat Nomic under any hybrid variant? YES: decisively under RRF (no cross-encoder).** Under `rrf_floor0` (`topK=20`), `eval-gemini` reaches **0.4150 Hit@5**, **0.5407 Hit@10**, **0.6519 Hit@20**, and **0.2609 MRR@20**: beating `eval-nomic` `rrf_floor0` by **+12.77 pts Hit@5**, **+11.02 pts Hit@10**, **+7.83 pts Hit@20**, and **+7.12 pts MRR@20** (95% question-clustered bootstrap CIs strictly > 0 for Hit@5, Hit@10, and MRR@20; Hit@20 lower bound touches `0.0000`, `[+0.0000, +0.1510]`: see Table 4.3), and beating `eval-nomic`'s best reranked config (`rerank_ettin_floor0`) by **+8.85 pts Hit@5** and **+7.52 pts Hit@20**, while cutting median query latency **6.7×** (`1868 ms → 278 ms`).
 3. **Best configuration per instance**:
    - **`eval-gemini` (`gemini-embedding-2`)**: **Part B BM25 fix + `DK_HYBRID_FUSION=rrf`** (`rrf_floor0` for best Hit@20 `0.6519` & MRR@20 `0.2609`, or `rrf_floor50` for highest Hit@5 `0.4171` & Hit@10 `0.5458` & List Rec@20 `0.2694`; median latency **~278 ms**, 6.7× faster than current). Both cross-encoders (`ettin-32m` and `ms-marco-minilm-l6-v2`) hurt Gemini.
    - **`eval-nomic` (`nomic-embed-text-v1.5`)**: **Part B BM25 fix + `rerank_ettin_floor0` (current hybrid)** gives the highest Hit@5 (`0.3265`), Hit@10 (`0.4531`), and MRR@20 (`0.2310`), because Nomic's weaker dense retrieval benefits from cross-encoder reranking at top ranks. If low latency or top-20/top-50 recall is prioritized, **`rrf_floor50`** achieves higher Hit@20 (`0.5778` vs `0.5767`) and List Rec@20 (`0.2791` vs `0.2776`) at **38.4 ms** median latency (**37.6× faster**), and `rerank_msmarco_floor0` gives the highest Nomic Hit@20 (`0.6014`, though lower Hit@5 `0.3120` and MRR@20 `0.2080`).
@@ -16,7 +16,7 @@
 
 - `eval-gemini` (`http://127.0.0.1:5192`, Step 6 scratch build): 520/520 active docs, 37,382 chunks, `<vertex-provider-id>/gemini-embedding-2`, no chat model loaded.
 - `eval-nomic` (`http://127.0.0.1:5191`, Step 6 scratch build): 520/520 active docs, 37,382 chunks, `llamacpp/nomic-embed-text-v1.5.Q8_0.gguf`, no chat model loaded.
-- Query set extracted from agent traces (not distributed): **2,668** unique exact queries (`969` unique gold queries → **971** `(query, question_id)` pairs across the 16 gold questions; **776** list queries across `v2_01–v2_05, v2_20`; **1,744** gold∪list unique queries; **1,319** queries with quotes or `OR`/`AND`).
+- Query set extracted from agent traces (not distributed): **2,668** unique exact queries (`969` unique gold queries → **971** `(query, question_id)` pairs across the 16 gold questions; **776** list queries across `v2_01 to v2_05, v2_20`; **1,744** gold∪list unique queries; **1,319** queries with quotes or `OR`/`AND`).
 - Statistical protocol: paired query-level differences (`candidate - reference` on identical `(query, question_id)` pairs) with **95% bootstrap CIs resampled by `question_id`** (`2,000` resamples, `seed=42`). Asterisk (`*`) indicates 95% CI excludes 0.
 
 ## 2. Part A: Baseline Replay (`topK=50`, 2,668 Unique Queries)
@@ -51,7 +51,7 @@
 | `"author@example.edu" OR "J. R. Smith"` *(illustrative email + initials)* | `"author" OR "example" OR "edu" OR "or" OR "j" OR "r" OR "smith"` | `"author example edu" OR "j r smith"` | 36 *(on original corpus query)* |
 | `"AlphaLab" OR "Simπ" AND Müller NOT spam` *(illustrative Greek + diacritic + ops)* | `"alphalab" OR "or" OR "sim" OR "and" OR "m" OR "ller" OR "not" OR "spam"` | `"alphalab" OR "simπ" OR "muller" OR "spam"` | 212 *(on original corpus query)* |
 
-### 3.2 Before (Part A) vs After (Part B) — Paired Differences with 95% Bootstrap CIs
+### 3.2 Before (Part A) vs After (Part B): Paired Differences with 95% Bootstrap CIs
 
 All BM25 comparisons below are exact paired comparisons on the same 971 gold pairs and 776 list pairs (using `MRR@20` on both Part A and Part B for apples-to-apples top-20 comparison). Note that Part B `hybrid` also moved from `topK=50` (100/method) to `topK=20` (40/method); Section 5 isolates the pure BM25-fix effect on `hybrid` at `topK=50` on the 776 list queries.
 
@@ -71,7 +71,7 @@ All BM25 comparisons below are exact paired comparisons on the same 971 gold pai
 
 | Instance | Config | Hit@5 | Hit@10 | Hit@20 | MRR@20 | List Rec@20 | Med ms | p95 ms |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `eval-gemini` | *(ref: `semantic` only)* | 0.4439 | 0.5664 | 0.6581 | 0.2744 | 0.2642 | — | — |
+| `eval-gemini` | *(ref: `semantic` only)* | 0.4439 | 0.5664 | 0.6581 | 0.2744 | 0.2642 | N/A | N/A |
 | `eval-gemini` | `rerank_ettin_floor0 (current)` | 0.3265 | 0.4706 | 0.5922 | 0.2290 | 0.2688 | 1868.4 | 2738.6 |
 | `eval-gemini` | `rerank_ettin_floor50` | 0.3213 | 0.4521 | 0.5860 | 0.2272 | 0.2727 | 2221.8 | 3300.8 |
 | `eval-gemini` | `rerank_msmarco_floor0` | 0.3244 | 0.4552 | 0.6375 | 0.2124 | 0.2734 | 2216.9 | 3213.2 |
@@ -80,7 +80,7 @@ All BM25 comparisons below are exact paired comparisons on the same 971 gold pai
 | `eval-gemini` | `rrf_floor50` | 0.4171 | 0.5458 | 0.6406 | 0.2604 | 0.2694 | 279.9 | 749.7 |
 | `eval-gemini` | `rrf_rerank_ettin` | 0.3079 | 0.4398 | 0.5726 | 0.2134 | 0.2779 | 2766.1 | 3956.7 |
 | `eval-gemini` | `rrf_rerank_msmarco` | 0.3141 | 0.4418 | 0.6128 | 0.2090 | 0.2745 | 3501.3 | 5166.0 |
-| `eval-nomic` | *(ref: `semantic` only)* | 0.2647 | 0.3718 | 0.4933 | 0.1724 | 0.2699 | — | — |
+| `eval-nomic` | *(ref: `semantic` only)* | 0.2647 | 0.3718 | 0.4933 | 0.1724 | 0.2699 | N/A | N/A |
 | `eval-nomic` | `rerank_ettin_floor0 (current)` | 0.3265 | 0.4531 | 0.5767 | 0.2310 | 0.2776 | 1442.2 | 1981.9 |
 | `eval-nomic` | `rerank_ettin_floor50` | 0.3213 | 0.4470 | 0.5654 | 0.2231 | 0.2807 | 1793.4 | 2524.2 |
 | `eval-nomic` | `rerank_msmarco_floor0` | 0.3120 | 0.4367 | 0.6014 | 0.2080 | 0.2748 | 1769.5 | 2327.0 |
@@ -90,7 +90,7 @@ All BM25 comparisons below are exact paired comparisons on the same 971 gold pai
 | `eval-nomic` | `rrf_rerank_ettin` | 0.3182 | 0.4295 | 0.5582 | 0.2113 | 0.2784 | 2318.3 | 3036.3 |
 | `eval-nomic` | `rrf_rerank_msmarco` | 0.3079 | 0.4315 | 0.5932 | 0.2064 | 0.2754 | 2827.7 | 3455.7 |
 
-### 4.2 Paired Differences vs Current Setup (`rerank_ettin_floor0`) — 95% Question-Clustered Bootstrap CIs
+### 4.2 Paired Differences vs Current Setup (`rerank_ettin_floor0`): 95% Question-Clustered Bootstrap CIs
 
 | Instance | Config vs Current | Δ Hit@5 [95% CI] | Δ Hit@10 [95% CI] | Δ Hit@20 [95% CI] | Δ MRR@20 [95% CI] | Δ List Rec@20 [95% CI] |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -127,12 +127,12 @@ All BM25 comparisons below are exact paired comparisons on the same 971 gold pai
 
 | Instance | Setup (`topK=50`) | Method | List Rec@20 | List Rec@50 | Δ Rec@20 vs Part A Hybrid [95% CI] | Δ Rec@50 vs Part A Hybrid [95% CI] | Med ms |
 | --- | --- | --- | ---: | ---: | --- | --- | ---: |
-| `eval-gemini` | Part A baseline (pre-fix) | `hybrid` | 0.2767 | 0.4250 | — (ref) | — (ref) | 4139.7 |
+| `eval-gemini` | Part A baseline (pre-fix) | `hybrid` | 0.2767 | 0.4250 | N/A (ref) | N/A (ref) | 4139.7 |
 | `eval-gemini` | Part B current (`rerank_ettin`) | `hybrid` | 0.2759 | 0.4266 | -0.0008 [-0.0020, +0.0012] | +0.0017 [-0.0013, +0.0076] | 3818.2 |
 | `eval-gemini` | Part C best Gemini (`rrf`) | `hybrid` | 0.2688 | 0.4078 | -0.0079 [-0.0275, +0.0220] | -0.0171 [-0.0354, +0.0090] | 275.9 |
 | `eval-gemini` | Part A BM25 (pre-fix) | `bm25` | 0.2523 | 0.4030 | -0.0244 [-0.0449, -0.0028]* | -0.0220 [-0.0440, -0.0015]* | 4139.7 |
 | `eval-gemini` | Part B BM25 (fixed) | `bm25` | 0.2547 | 0.3869 | -0.0220 [-0.0346, -0.0082]* | -0.0381 [-0.0560, -0.0178]* | 3818.2 |
-| `eval-nomic` | Part A baseline (pre-fix) | `hybrid` | 0.2779 | 0.4289 | — (ref) | — (ref) | 3729.2 |
+| `eval-nomic` | Part A baseline (pre-fix) | `hybrid` | 0.2779 | 0.4289 | N/A (ref) | N/A (ref) | 3729.2 |
 | `eval-nomic` | Part B current (`rerank_ettin`) | `hybrid` | 0.2784 | 0.4367 | +0.0005 [-0.0022, +0.0044] | +0.0078 [+0.0014, +0.0129]* | 3574.6 |
 | `eval-nomic` | Part C best Gemini (`rrf`) | `hybrid` | 0.2809 | 0.4198 | +0.0029 [-0.0103, +0.0232] | -0.0091 [-0.0282, +0.0139] | 39.7 |
 | `eval-nomic` | Part A BM25 (pre-fix) | `bm25` | 0.2522 | 0.4035 | -0.0258 [-0.0436, -0.0057]* | -0.0254 [-0.0381, -0.0137]* | 3729.2 |

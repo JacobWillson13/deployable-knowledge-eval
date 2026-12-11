@@ -2,7 +2,7 @@
 
 ---
 
-## Issue 1 — `withcatai/node-llama-cpp`
+## Issue 1: `withcatai/node-llama-cpp`
 
 **Title:** `Gemma4ChatWrapper` formats multi-turn tool calls and tool responses incompatibly with Gemma 4's embedded GGUF `tokenizer.chat_template`
 
@@ -60,7 +60,7 @@ Let me search.
 <channel|><|tool_call>call:search{query:<|"|>distributed consensus benchmark<|"|>}<tool_call|><|tool_response>response:search{value:<|"|>{"hits":1}<|"|>}<tool_response|><|channel>thought
 ```
 
-**Actual (`Gemma4ChatWrapper` in `3.22.2`–`3.22.4`):**
+**Actual (`Gemma4ChatWrapper` in `3.22.2` to `3.22.4`):**
 1. **Double braces on tool-call arguments:** `settings.functions.call` sets `prefix: "<|tool_call>call:"` and `paramsPrefix: "{"` while `jsonDumps(params)` already emits `{...}`, producing `<|tool_call>call:search{{"query":"distributed consensus benchmark"}}<tool_call|>`.
 2. **Plain XML `<tool_response>` tags instead of Gemma 4 special tokens:** `Gemma4ChatWrapper` inherits `ChatWrapper`'s default `functions.result` template (`\n<tool_response>\n...\n</tool_response>\n`), omitting `<|tool_response>response:search{value:<|"|>...<|"|>}<tool_response|>`.
 3. **Missing Turn-2 `<|channel>thought\n` continuation and `reopenAfterFunctionCalls`:** After `<tool_response|>`, `Gemma4ChatWrapper` does not emit `<|channel>thought\n` when `isLastItem && this.reasoning` and does not set `settings.segments.thought.reopenAfterFunctionCalls = true`. On Turn 2+, Gemma 4 either generates unsegmented thought text directly into the user-visible output channel (bypassing `budgets.thoughtTokens`) or enters degenerate repetition loops.
@@ -75,7 +75,7 @@ Let me search.
 
 ---
 
-## Issue 2 — Deployable Knowledge
+## Issue 2: Deployable Knowledge
 
 **Title:** Local Gemma 4 (`llamacpp`) degenerates or leaks raw `<|tool_call>` syntax when agent tools are enabled
 
@@ -101,7 +101,7 @@ Let me search.
    - Drops `message.reasoning_content` on prior assistant tool-call messages instead of restoring `{ type: 'segment', segmentType: 'thought', text: message.reasoning_content, ended: true }`.
    - Emits a separate `{ type: 'model', ... }` item per assistant message instead of consolidating consecutive tool-calling steps into one Gemma 4 `<|turn>model\n` turn.
 3. **Cumulative vs. per-turn `thoughtTokens` budget:** `llamacpp.ts` passes `budgets: { thoughtTokens }` without `includeCurrentResponse: false`, causing `LlamaChat` to count prior turns' thought tokens against the current turn's budget when consolidated; combined with `effectiveMaxTokens = maxTokens + reasoningBudget`, untracked thoughts allow `12,288` output tokens of runaway generation.
-4. **Tool-withdrawal boundary on Turn `maxTurns + 1`:** When `runner.ts` withdraws tools (`options.tools = undefined`), `turnBudgetNote` is appended to `system` (often `15K–40K` tokens above the cursor, right below `TOOL-USE POLICY` which still instructs the model to call `search`), `llamacpp.ts` leaves the 6-shot `<|turn>model\n` tool chain open without masking `<|tool_call>` / `<tool_call|>`, and `runner.ts` `EMPTY_TURN_PROMPTS[0]` still says `"Use tools if you still need information"` even when `!toolsAvailable`.
+4. **Tool-withdrawal boundary on Turn `maxTurns + 1`:** When `runner.ts` withdraws tools (`options.tools = undefined`), `turnBudgetNote` is appended to `system` (often `15K to 40K` tokens above the cursor, right below `TOOL-USE POLICY` which still instructs the model to call `search`), `llamacpp.ts` leaves the 6-shot `<|turn>model\n` tool chain open without masking `<|tool_call>` / `<tool_call|>`, and `runner.ts` `EMPTY_TURN_PROMPTS[0]` still says `"Use tools if you still need information"` even when `!toolsAvailable`.
 
 ### Proposed Fix
 1. **Wrapper:** Until upstream Issue 1 is fixed in `node-llama-cpp`, select a `JinjaTemplateChatWrapper` subclass (`Gemma4GgufJinjaChatWrapper`) in `src/lib/server/providers/llamacpp/runtime.ts` for Gemma 4 GGUFs using `model.fileInfo.metadata.tokenizer.chat_template`, with `reopenAfterFunctionCalls: true` and mid-turn reload handling (`add_generation_prompt: !isMidAssistantTurn`).
@@ -115,7 +115,7 @@ Let me search.
 
 ---
 
-## Issue 3 — Deployable Knowledge
+## Issue 3: Deployable Knowledge
 
 **Title:** `GET /search` returns `HTTP 431 Request Header Fields Too Large` when ~205+ `documentIds` are selected
 

@@ -1,6 +1,6 @@
 # Agentic RAG vs single-shot retrieval: evaluating Deployable Knowledge on local and cloud models
 
-**Letting the model search on its own mattered far more than which model answered.** This repository is a 674-run evaluation of [Deployable Knowledge](https://github.com/Deployable-Knowledge/Deployable-Knowledge) (DK), an open-source document question-answering app, comparing local models with Vertex AI Gemini models across default (single-search) and agent (tool-using) retrieval. It also includes the patches that made the comparison possible and the 20 defects the evaluation found.
+**Search behavior, the shipped reranker, and app defects had large effects on RAG quality.** This repository is a 674-run evaluation of [Deployable Knowledge](https://github.com/Deployable-Knowledge/Deployable-Knowledge) (DK), an open-source document question-answering app, comparing local models with Vertex AI Gemini models across default (single-search) and agent (tool-using) retrieval. It also includes the patches that made the comparison possible and the 20 defects the evaluation found.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/cost_vs_quality-dark.svg">
@@ -29,7 +29,7 @@ Brackets are 95% paired bootstrap confidence intervals over questions. The full 
 
 ## Key findings
 
-### Agent mode beats model choice
+### Agent mode helps models that can drive search
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/agent_vs_default-dark.svg">
@@ -113,12 +113,9 @@ Avoid Gemini 3.5 Flash (it stated metadata from its own memory as fact), avoid p
 ```sh
 git clone https://github.com/JacobWillson13/deployable-knowledge-eval
 cd deployable-knowledge-eval
-# Choose one command below; each requires a fresh target directory.
 ./scripts/apply-patches.sh                       # core patches on upstream v1.1.1
 ./scripts/apply-patches.sh --with-experimental   # plus the evaluation switches
 ```
-
-The script creates `./Deployable-Knowledge/`; build there using `cd Deployable-Knowledge && npm ci && npm run build`.
 
 Then build and run DK as upstream documents. [`patches/README.md`](patches/README.md) lists every patch, its environment variables, and how the published series differs from the build the evaluation ran on. The settings needed to reproduce the evaluated configuration are in the Reproducing section of [docs/EVALUATION.md](docs/EVALUATION.md#reproducing).
 

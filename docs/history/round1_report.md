@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-02  
 **Corpus:** about 520 publicly available academic research papers (not redistributed), evaluated across three nested library sizes (`core10`, `t100`, `full`)  
-**Scope:** `729` runs (`728` graded items; `252` retrieval records) across five arms (`A1`–`A5`) on the 45-question v1 set (`tools_off`, `rag_top_k=5`) plus 18 hard questions in agent mode (`tools_on`, `full` tier). Costs are per-answer list-price estimates in USD.
+**Scope:** `729` runs (`728` graded items; `252` retrieval records) across five arms (`A1` to `A5`) on the 45-question v1 set (`tools_off`, `rag_top_k=5`) plus 18 hard questions in agent mode (`tools_on`, `full` tier). Costs are per-answer list-price estimates in USD.
 
 ## 1. Overall Answer Quality (`mode × tier × arm`)
 
@@ -27,7 +27,7 @@
 | `tools_on` | `full` | `A4` | 12 | 100.0% | 100.0% | 0.0% | 0.0% | 100.0% | 100.0% | 0.00 | 100.0% |
 | `tools_on` | `full` | `A5` | 12 | 97.2% | 91.7% | 8.3% | 0.0% | 100.0% | 100.0% | 0.17 | 100.0% |
 
-## 2. Enumeration, Count & Global Summary (`q40–q45`)
+## 2. Enumeration, Count & Global Summary (`q40 to q45`)
 
 | Mode | Tier | Arm | N (Enum) | Enum Precision | Enum Recall | `must_not` Hits | N (Count) | Count Exact | Count Abs Error | `q45` Theme Cov. |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -125,35 +125,35 @@
 
 | Mode | Tier | Arm | Group | N | Key-Fact Recall | % Correct | Enum Recall | Total Med (s) |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `tools_off` | `full` | `A1` | `multi_doc` | 5 | 23.3% | 0.0% | — | 29.95 |
-| `tools_off` | `full` | `A1` | `rag_hostile` | 6 | — | — | 41.7% | 56.23 |
-| `tools_off` | `full` | `A1` | `rag_native` | 27 | 73.6% | 48.1% | — | 20.54 |
-| `tools_off` | `full` | `A1` | `robustness` | 7 | 95.2% | 85.7% | — | 20.83 |
-| `tools_off` | `full` | `A2` | `multi_doc` | 5 | 23.3% | 0.0% | — | 33.38 |
-| `tools_off` | `full` | `A2` | `rag_hostile` | 6 | — | — | 33.3% | 85.80 |
-| `tools_off` | `full` | `A2` | `rag_native` | 27 | 83.8% | 59.3% | — | 17.18 |
-| `tools_off` | `full` | `A2` | `robustness` | 7 | 95.2% | 85.7% | — | 19.47 |
-| `tools_off` | `full` | `A3` | `multi_doc` | 5 | 28.3% | 0.0% | — | 31.43 |
-| `tools_off` | `full` | `A3` | `rag_hostile` | 6 | — | — | 44.4% | 44.66 |
-| `tools_off` | `full` | `A3` | `rag_native` | 27 | 82.8% | 66.7% | — | 19.64 |
-| `tools_off` | `full` | `A3` | `robustness` | 7 | 95.2% | 85.7% | — | 25.88 |
-| `tools_off` | `full` | `A4` | `multi_doc` | 5 | 23.3% | 0.0% | — | 34.23 |
-| `tools_off` | `full` | `A4` | `rag_hostile` | 6 | — | — | 43.5% | 49.33 |
-| `tools_off` | `full` | `A4` | `rag_native` | 27 | 89.4% | 74.1% | — | 20.49 |
-| `tools_off` | `full` | `A4` | `robustness` | 7 | 95.2% | 85.7% | — | 25.38 |
-| `tools_off` | `full` | `A5` | `multi_doc` | 5 | 16.7% | 0.0% | — | 29.10 |
-| `tools_off` | `full` | `A5` | `rag_hostile` | 6 | — | — | 54.6% | 36.17 |
-| `tools_off` | `full` | `A5` | `rag_native` | 27 | 89.4% | 74.1% | — | 17.93 |
-| `tools_off` | `full` | `A5` | `robustness` | 7 | 95.2% | 85.7% | — | 21.49 |
-| `tools_on` | `full` | `A1` | `multi_doc` | 5 | 26.7% | 0.0% | — | 56.03 |
-| `tools_on` | `full` | `A1` | `rag_hostile` | 6 | — | — | 39.8% | 140.66 |
-| `tools_on` | `full` | `A1` | `robustness` | 7 | 33.3% | 33.3% | — | 276.02 |
-| `tools_on` | `full` | `A4` | `multi_doc` | 5 | 100.0% | 100.0% | — | 113.28 |
-| `tools_on` | `full` | `A4` | `rag_hostile` | 6 | — | — | 100.0% | 289.29 |
-| `tools_on` | `full` | `A4` | `robustness` | 7 | 100.0% | 100.0% | — | 79.93 |
-| `tools_on` | `full` | `A5` | `multi_doc` | 5 | 100.0% | 100.0% | — | 105.39 |
-| `tools_on` | `full` | `A5` | `rag_hostile` | 6 | — | — | 100.0% | 330.89 |
-| `tools_on` | `full` | `A5` | `robustness` | 7 | 95.2% | 85.7% | — | 83.02 |
+| `tools_off` | `full` | `A1` | `multi_doc` | 5 | 23.3% | 0.0% | N/A | 29.95 |
+| `tools_off` | `full` | `A1` | `rag_hostile` | 6 | N/A | N/A | 41.7% | 56.23 |
+| `tools_off` | `full` | `A1` | `rag_native` | 27 | 73.6% | 48.1% | N/A | 20.54 |
+| `tools_off` | `full` | `A1` | `robustness` | 7 | 95.2% | 85.7% | N/A | 20.83 |
+| `tools_off` | `full` | `A2` | `multi_doc` | 5 | 23.3% | 0.0% | N/A | 33.38 |
+| `tools_off` | `full` | `A2` | `rag_hostile` | 6 | N/A | N/A | 33.3% | 85.80 |
+| `tools_off` | `full` | `A2` | `rag_native` | 27 | 83.8% | 59.3% | N/A | 17.18 |
+| `tools_off` | `full` | `A2` | `robustness` | 7 | 95.2% | 85.7% | N/A | 19.47 |
+| `tools_off` | `full` | `A3` | `multi_doc` | 5 | 28.3% | 0.0% | N/A | 31.43 |
+| `tools_off` | `full` | `A3` | `rag_hostile` | 6 | N/A | N/A | 44.4% | 44.66 |
+| `tools_off` | `full` | `A3` | `rag_native` | 27 | 82.8% | 66.7% | N/A | 19.64 |
+| `tools_off` | `full` | `A3` | `robustness` | 7 | 95.2% | 85.7% | N/A | 25.88 |
+| `tools_off` | `full` | `A4` | `multi_doc` | 5 | 23.3% | 0.0% | N/A | 34.23 |
+| `tools_off` | `full` | `A4` | `rag_hostile` | 6 | N/A | N/A | 43.5% | 49.33 |
+| `tools_off` | `full` | `A4` | `rag_native` | 27 | 89.4% | 74.1% | N/A | 20.49 |
+| `tools_off` | `full` | `A4` | `robustness` | 7 | 95.2% | 85.7% | N/A | 25.38 |
+| `tools_off` | `full` | `A5` | `multi_doc` | 5 | 16.7% | 0.0% | N/A | 29.10 |
+| `tools_off` | `full` | `A5` | `rag_hostile` | 6 | N/A | N/A | 54.6% | 36.17 |
+| `tools_off` | `full` | `A5` | `rag_native` | 27 | 89.4% | 74.1% | N/A | 17.93 |
+| `tools_off` | `full` | `A5` | `robustness` | 7 | 95.2% | 85.7% | N/A | 21.49 |
+| `tools_on` | `full` | `A1` | `multi_doc` | 5 | 26.7% | 0.0% | N/A | 56.03 |
+| `tools_on` | `full` | `A1` | `rag_hostile` | 6 | N/A | N/A | 39.8% | 140.66 |
+| `tools_on` | `full` | `A1` | `robustness` | 7 | 33.3% | 33.3% | N/A | 276.02 |
+| `tools_on` | `full` | `A4` | `multi_doc` | 5 | 100.0% | 100.0% | N/A | 113.28 |
+| `tools_on` | `full` | `A4` | `rag_hostile` | 6 | N/A | N/A | 100.0% | 289.29 |
+| `tools_on` | `full` | `A4` | `robustness` | 7 | 100.0% | 100.0% | N/A | 79.93 |
+| `tools_on` | `full` | `A5` | `multi_doc` | 5 | 100.0% | 100.0% | N/A | 105.39 |
+| `tools_on` | `full` | `A5` | `rag_hostile` | 6 | N/A | N/A | 100.0% | 330.89 |
+| `tools_on` | `full` | `A5` | `robustness` | 7 | 95.2% | 85.7% | N/A | 83.02 |
 
 ## 7. System Memory Log (`free -g` around Gemma Blocks)
 

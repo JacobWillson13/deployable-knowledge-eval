@@ -8,9 +8,9 @@ Scripts for analyzing multi-turn agent tool-calling traces (`traces.jsonl`), run
 
 To run these scripts against your own evaluation outputs, create a local `data/` directory (gitignored) containing:
 
-- `data/runs.csv` — per-run telemetry table
-- `data/traces.jsonl` — per-run tool-call and turn traces
-- `data/gold_chunks.csv` — mapping from question IDs to gold source chunk IDs
+- `data/runs.csv`: per-run telemetry table
+- `data/traces.jsonl`: per-run tool-call and turn traces
+- `data/gold_chunks.csv`: mapping from question IDs to gold source chunk IDs
 
 ## Execution Order
 

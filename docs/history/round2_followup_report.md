@@ -5,12 +5,12 @@
 **Baseline:** [Round 1 Report](round1_report.md)  
 **Execution order:** **A → D → E → B → C**
 
-## Part A — Same-Context Check (`tools_off`)
+## Part A: Same-Context Check (`tools_off`)
 
 - `eval-nomic` (`A1` vs `A3`): **135 / 135** `(tier, question)` pairs received **100% identical chunk sets and rank order** (`5` chunks each; `0` differences).
 - `eval-gemini` (`A2`, `A4`, `A5`): **135 / 135** `(tier, question)` triples (**405 / 405** pairwise comparisons) received **100% identical chunk sets and rank order** (`5` chunks each; `0` differences).
 
-## Part D — Oracle Evidence Test (`q01–q37`, 2 Passes × 3 Models on `eval-nomic`)
+## Part D: Oracle Evidence Test (`q01 to q37`, 2 Passes × 3 Models on `eval-nomic`)
 
 ### D.1 Mechanism & Option 1 Gate
 - DK's notebook path (`conversational: true`) replaces the RAG grounding prompt with `CONVERSATIONAL_SYSTEM_PROMPT` + `REFERENCE_MATERIAL_INSTRUCTION` (*"adding explanation, detail, and reasoning that go beyond what the material literally says"*), strips `(source: <title>)` labels, and omits `ORDER BY` on `notebook_sources`.
@@ -32,9 +32,9 @@
   - **`q36`** (`multi_doc / temporal`, `0/6` votes on Facts 2 & 4): `source_chunk_ids` omitted chunks from one of the required timeline studies.
   - *(Borderline single-vote disagreement: `q35` had `5/6` judge votes marking one fact in context and `1/6` marking false.)*
 
-## Part E — Error Attribution on Baseline `tools_off` (`39` Standard Questions, `111` Key Facts)
+## Part E: Error Attribution on Baseline `tools_off` (`39` Standard Questions, `111` Key Facts)
 
-| Tier | Arm | Model | Retrieval Misses | Generation Misses | Total Misses | Retrieval Share | Generation Share | Baseline Recall (`q01–q37` / All 39) | Oracle Recall (`q01–q37`) | Oracle − Baseline (`q01–q37`) |
+| Tier | Arm | Model | Retrieval Misses | Generation Misses | Total Misses | Retrieval Share | Generation Share | Baseline Recall (`q01 to q37` / All 39) | Oracle Recall (`q01 to q37`) | Oracle − Baseline (`q01 to q37`) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `core10` | `A1` | Gemma | 20 | 6 | 26 | 76.9% | 23.1% | 78.8% / 79.9% | 92.0% | +13.2% |
 | `core10` | `A2` | Gemma | 18 | 6 | 24 | 75.0% | 25.0% | 79.7% / 80.8% | 92.0% | +12.3% |
@@ -52,7 +52,7 @@
 | `full` | `A4` | Carbon | 20 | 1 | 21 | 95.2% | 4.8% | 81.0% / 82.0% | 98.0% | +17.0% |
 | `full` | `A5` | Neon | 21 | 1 | 22 | 95.5% | 4.5% | 80.1% / 81.1% | 97.5% | +17.4% |
 
-## Part B — Semantic-Only vs. Hybrid Retrieval (`eval-gemini`, `A2, A4, A5` × `t100, full`)
+## Part B: Semantic-Only vs. Hybrid Retrieval (`eval-gemini`, `A2, A4, A5` × `t100, full`)
 
 `eval-gemini` active profile `retrievalMode` was switched from `"hybrid"` to `"semantic"` for the 270 runs, then restored to `"hybrid"`.
 
@@ -65,9 +65,9 @@
 | `full` | `A4` | 82.0% | 79.1% | -2.9% [-11.9%, +5.6%] | 69.2% | 64.1% | -5.1% [-20.5%, +10.3%] | 100.0% / 100.0% | 43.5% / 45.4% | 9.00 / 9.00 | 23.1% / 7.7% |
 | `full` | `A5` | 81.1% | 79.1% | -2.1% [-10.9%, +7.1%] | 69.2% | 64.1% | -5.1% [-17.9%, +7.7%] | 100.0% / 100.0% | 54.6% / 45.4% | 9.00 / 9.00 | 15.4% / 7.7% |
 
-## Part C — Gemma `tools_on` Failure Diagnosis (`q04, q25, q39, q45`)
+## Part C: Gemma `tools_on` Failure Diagnosis (`q04, q25, q39, q45`)
 
 - **Context shifting:** `0` occurrences across all turns and conditions (`LlamaContext` allocates `contextSize = 262,144`; `cleanHistoryLen == contextWindowLen` on every turn).
-- **Compaction:** `KEEP_RECENT_TOOL_RESULTS = 2` prevents compaction on Turns 1–3; all four baseline failures began on **Turn 2** (`inputTokens = 7,087–23,683`) with `0` compacted messages.
+- **Compaction:** `KEEP_RECENT_TOOL_RESULTS = 2` prevents compaction on Turns 1 to 3; all four baseline failures began on **Turn 2** (`inputTokens = 7,087 to 23,683`) with `0` compacted messages.
 - **Root cause:** `node-llama-cpp`'s `Gemma4ChatWrapper` formats tool responses with `<tool_response>...</tool_response><turn|>\n<|turn>model\n` and double-braced `call:name{{"k":"v"}}<tool_call|>` instead of Gemma 4's GGUF Jinja format (`<|tool_response>response:name{...}<tool_response|><|channel>thought\n` inside the same `<|turn>model` turn with `<|"|>` string delimiters). Once Turn 2 starts off-distribution without `<|channel>thought\n`, `llamacpp.ts` (`maxTokens = 4096 + 8192 = 12,288`, `temperature = 0.2, topK = 8`, no `topP`) locks Gemma into a `12,288`-token repetition loop whenever it misses `<|tool_call>call:`.
 - **Intervention results:** Neither `(1)` raising budget to `131,072` (`2/4` runaway loops: `q25`, `q39`; leaked `<tool_call|>` on `q04`, `q45`) nor `(2)` Gemma sampling `temp=1.0, top_k=64, top_p=0.95` (`1/4` runaway loop on `q39`, empty `<tool_call|>` stop on `q04`, leaked `<channel|>`/`<tool_call|>` prefix on `q25`/`q45`) eliminates degenerate output without fixing `Gemma4ChatWrapper`.

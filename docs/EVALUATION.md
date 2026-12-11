@@ -1,6 +1,6 @@
 # Evaluating Deployable Knowledge: local vs Vertex AI, default vs agent RAG
 
-The question going in was whether cloud models (Vertex AI Gemini) give better answers than local models in [Deployable Knowledge](https://github.com/Deployable-Knowledge/Deployable-Knowledge) (DK). They do, modestly. But the model was never the biggest lever. Search was: how DK finds passages, how many it sends, and whether the model may search on its own moved results far more than swapping Gemma for Gemini.
+Cloud models do give better answers in Deployable Knowledge (DK). On the final v2 question set, Hydrogen beats Gemma 26B by about 15 points in default mode (64.4% vs 49.0%) and 27 points in agent mode (97.0% vs 70.2%, using Gemma’s 131k context). But the larger and less expected effects came from search behavior, the shipped reranker, and app defects. Letting capable models drive search added 14 to 33 points; the shipped reranker reduced Gemini Hit@5 by 11.7 points, and fixing prompt caching cut agent cost by about 63%.
 
 This document tells the whole story in order: what was built, how the evaluation was designed, how it changed as results came in, what the final run showed, what broke, and what was wrong along the way. The detailed run reports are linked as appendices.
 
@@ -160,7 +160,7 @@ Detailed tables: [`history/round1_report.md`](history/round1_report.md).
 
 ### Round 2: why answers miss facts
 
-- **Oracle test (v1, q01–q37; n=37 questions, two passes / 74 runs per model).** With the correct passages supplied, Gemma 26B covered 92.0% of key facts, Carbon 98.0%, and Neon 97.5%. Gemma omitted about 6% of facts present in its supplied context; Carbon omitted none.
+- **Oracle test (v1, q01 to q37; n=37 questions, two passes / 74 runs per model).** With the correct passages supplied, Gemma 26B covered 92.0% of key facts, Carbon 98.0%, and Neon 97.5%. Gemma omitted about 6% of facts present in its supplied context; Carbon omitted none.
 - **Miss attribution.** 75 to 85% of Gemma's misses and 89 to 96% of Carbon's and Neon's were search misses. Gemini embeddings cut search misses by 20 to 33% on the larger libraries.
 - **Semantic-only search was the wrong call.** Round 1's passage hit rates suggested dropping hybrid for semantic-only with Gemini embeddings. Re-running with semantic-only lowered key-fact recall in all six configurations tested. Answers often need several specific numbers, and keyword matching pins those passages. Lesson: score facts against what the model actually received, not passage hit rates.
 - **Gemma's agent failure is a format bug, not a budget problem.** node-llama-cpp's built-in Gemma 4 chat format writes tool results and turn boundaries differently from the chat template inside the Gemma GGUF file. After the first search Gemma receives malformed input and loops.
@@ -204,7 +204,7 @@ Detailed pilot tables: [`history/pilot1_report.md`](history/pilot1_report.md) (p
 
 ## 5. Final results
 
-674 qset_v2 answers across 16 setups (33 questions; seven-question turn-ladder subsets), plus a separate 148-run oracle test on v1 q01–q37 (n=37 questions, two passes each for Gemma 4B and 2B). Default mode sent 15 passages; agent mode allowed 15 results per search and 20 turns. Vertex agent setups used a 1M window with the caching fix.
+674 qset_v2 answers across 16 setups (33 questions; seven-question turn-ladder subsets), plus a separate 148-run oracle test on v1 q01 to q37 (n=37 questions, two passes each for Gemma 4B and 2B). Default mode sent 15 passages; agent mode allowed 15 results per search and 20 turns. Vertex agent setups used a 1M window with the caching fix.
 
 ### Headline
 
@@ -248,7 +248,7 @@ Mean key-fact score with 95% bootstrap CI, after the post-run corrections listed
 - **Models in agent mode:** Hydrogen vs 3.8 Flash +4.8 [+1.3, +9.1]; vs Neon +2.1 [-3.6, +9.9]; vs 3.5 Flash +18.6 [+10.7, +27.3].
 - **Local context window:** Gemma 26B agent at 131k vs 32k, +7.4 [+1.7, +13.7].
 - **Model size:** in agent mode, Gemma 26B vs 4B +18.8 [+9.4, +28.2]. In default mode, 26B, 4B and 2B are statistically indistinguishable.
-- **Separate oracle test (v1 q01–q37, n=37 questions, two passes / 74 runs per model):** with the correct passages supplied, Gemma 4B covered 91.8% of key facts and Gemma 2B 85.5%. The Round 2 oracle test used the same v1 q01–q37 set and n=37: Gemma 26B covered 92.0%, Carbon 98.0%, and Neon 97.5% ([FINAL_REPORT.md §8](FINAL_REPORT.md#8-oracle-passage-test-results-v1-q01q37-option-1-gold-context)). These are v1 results only.
+- **Separate oracle test (v1 q01 to q37, n=37 questions, two passes / 74 runs per model):** with the correct passages supplied, Gemma 4B covered 91.8% of key facts and Gemma 2B 85.5%. The Round 2 oracle test used the same v1 q01 to q37 set and n=37: Gemma 26B covered 92.0%, Carbon 98.0%, and Neon 97.5% ([FINAL_REPORT.md §8](FINAL_REPORT.md#8-oracle-passage-test-results-v1-q01q37-option-1-gold-context)). These are v1 results only.
 - **Small-model search behavior (qset_v2, n=33 questions per small-model setup):** Gemma 4B and 2B stopped after one search in 17 and 18 of 33 runs, respectively. No Gemma run made two tool calls in one turn. These v2 traces describe search behavior independently of the v1 oracle test.
 
 ### Score by question group
@@ -271,7 +271,7 @@ Mean key-fact score with 95% bootstrap CI, after the post-run corrections listed
 </picture>
 
 
-Default-mode Hydrogen comes within 5 points of agent mode on claim checks and beats it on metadata questions, at about a tenth of the cost. That supports routing by question type rather than always using agent mode.
+Default-mode Hydrogen comes within 5 points of agent mode on claim checks and beats it on metadata questions, at about a twentieth of the cost ($0.03 vs $0.67 per question). That supports routing by question type rather than always using agent mode.
 
 ### Turn ladder (Hydrogen, 7 list and inventory questions)
 
@@ -447,7 +447,7 @@ Issue write-ups with reproductions: [`upstream-issues.md`](upstream-issues.md).
 | --- | --- | --- |
 | 1 | Retrieval coverage varies by setup | On the 16 gold-evidence qset_v2 questions, Hydrogen agent retrieved 100% of gold-fact evidence; default mode retrieved 37.5 to 45% |
 | 2 | Agent mode is the largest single improvement | +32.6, +30.9 and +13.8 pts over default mode on the same model |
-| 3 | Carbon covers more facts than Gemma 26B given the same passages | Round 2 oracle test on v1 q01–q37 (n=37 questions, two passes each): Carbon 98.0%, Gemma 26B 92.0%; paired difference +6.0 pts [+2.4, +9.8] |
+| 3 | Carbon covers more facts than Gemma 26B given the same passages | Round 2 oracle test on v1 q01 to q37 (n=37 questions, two passes each): Carbon 98.0%, Gemma 26B 92.0%; paired difference +6.0 pts [+2.4, +9.8] |
 | 4 | Gemini embeddings are far better alone, but the gain depends on how search combines them | +17.9 to +27 pts semantic-only; erased by the reranker; restored by RRF; no gain in agent mode |
 | 5 | DK's shipped reranker hurts strong embeddings on this corpus | Phase 1 retrieval; fp32 reference worse still; +5.1 pts default-mode answers with RRF |
 | 6 | More passages per answer is the cheapest default-mode gain | 5 to 15 passages: local +15.7 pts |
@@ -544,10 +544,10 @@ The numbers in this document come from the evaluated build. The published patche
 - **Build:** `./scripts/apply-patches.sh --with-experimental` (includes `SEARCH_TOP_K_MAX=50`, hybrid fusion switches, server-side abort, and local context-window sizing).
 - **Server environment:**
   - `DK_VERTEX_CONTEXT_WINDOW=1000000` (default).
-  - `DK_HYBRID_FUSION=rerank` (default) for the `v2_final` runs (`G1`–`G9`, `D1`–`D5`), or `DK_HYBRID_FUSION=rrf` with `DK_HYBRID_RRF_SEMANTIC_WEIGHT=2` for the Phase 1b / Phase 2 RRF arms (`E1`, `E2`, `F2`).
+  - `DK_HYBRID_FUSION=rerank` (default) for the `v2_final` runs (`G1` to `G9`, `D1` to `D5`), or `DK_HYBRID_FUSION=rrf` with `DK_HYBRID_RRF_SEMANTIC_WEIGHT=2` for the Phase 1b / Phase 2 RRF arms (`E1`, `E2`, `F2`).
   - `DK_LOCAL_CONTEXT_WINDOW=131072` for `G9` (unset keeps `'auto'` allocation with compaction capped at `32768`).
   - `DK_LLAMA_GPU=auto` on CUDA hosts.
-- **Chat defaults and task budgets:** DK's out-of-the-box UI and harness defaults now match the evaluated build on Vertex Gemini 3+ without parameter overrides — the Vertex provider mirrors upstream Anthropic's fixed output ceiling (`64,000` for chat, `2,048` when `reasoning_budget` is `0` for titles) and omits `temperature` and `topK` on Gemini 3+ models while older Gemini models keep honoring caller settings. Set `rag_top_k: 15`, `agent_max_turns: 20` (agent mode) or `tools_enabled: false` (default mode), and `reasoning_budget: 8192` (`HIGH`) for Hydrogen and Gemini 3.8 Flash (`16384` / `XHIGH` or `8192` for Neon; `2048` for Gemma 4).
+- **Chat defaults and task budgets:** DK's out-of-the-box UI and harness defaults now match the evaluated build on Vertex Gemini 3+ without parameter overrides: the Vertex provider mirrors upstream Anthropic's fixed output ceiling (`64,000` for chat, `2,048` when `reasoning_budget` is `0` for titles) and omits `temperature` and `topK` on Gemini 3+ models while older Gemini models keep honoring caller settings. Set `rag_top_k: 15`, `agent_max_turns: 20` (agent mode) or `tools_enabled: false` (default mode), and `reasoning_budget: 8192` (`HIGH`) for Hydrogen and Gemini 3.8 Flash (`16384` / `XHIGH` or `8192` for Neon; `2048` for Gemma 4).
 
 **Post-hardening verification:** Re-running Hydrogen agent mode with DK's unmodified UI defaults (`max_tokens: 4096, temperature: 0.2, top_k: 8`, `rag_top_k: 15`, `agent_max_turns: 20`, `reasoning_budget: 8192`) on `v2_11` and `v2_02` at both Core HEAD and Core+Experimental HEAD achieved **`1.00` key-fact score** and **`1.00` extracted recall** on all four runs with **zero `MAX_TOKENS` warnings** and real generated chat titles (matching `eval-snapshot`). On the same builds, `gemini-embedding-2` ingestion succeeded, `text-embedding-005` succeeded on `us-central1` (768 dims) and returned a clean HTTP 404 where unavailable (`locations/us`), `POST /sessions/[id]/abort` returned `404` on unknown sessions and stopped an active run cleanly, and `DK_LOCAL_CONTEXT_WINDOW=4096` with a local model triggered transcript compaction at `contextWindowTokens = 4096`.
 

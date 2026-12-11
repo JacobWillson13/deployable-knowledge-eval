@@ -17,8 +17,7 @@ regenerate figures after installing the dependencies.
 Each of the eight names below produces `docs/figures/<name>-light.svg`,
 `<name>-dark.svg`, and matching 1600 × 900 PNG checks. SVG text is converted to
 paths. SVG timestamps and identifiers are deterministic. F1 additionally produces
-`docs/figures/social-preview.png`, a light 1280 × 640 export with padding to retain
-the complete composition without stretching it. Only this PNG is committed;
+`docs/figures/social-preview.png`, a dedicated light 1280 × 640 card with the evaluation headline and three cited statistics. Only this PNG is committed;
 the other PNGs and `.venv-figs/` are ignored.
 
 | Figure | Name | Measure and denominator |
@@ -26,7 +25,7 @@ the other PNGs and `.venv-figs/` are ignored.
 | F1 | `cost_vs_quality` | Corrected key-fact score, published 95% CI, mean cached cost; 33 v2 questions per setup, Neon 32 |
 | F2 | `agent_vs_default` | Agent/default question means and published paired difference CI; same 33 v2 questions per model |
 | F3 | `reading_vs_search` | Gold-fact evidence retrieved; same 16 gold-evidence v2 questions; one bar per published row, with pooled groups preserved |
-| F4 | `reranker` | Hit@5; 971 gold query–question pairs per method and embedding setup; median latency on reranker/RRF |
+| F4 | `reranker` | Hit@5; 971 gold query to question pairs per method and embedding setup; median latency on reranker/RRF |
 | F5 | `list_ladder` | Extracted recall on five v2 list questions, with actual required sizes 5, 20, 27, 60, 93 |
 | F6 | `group_heatmap` | Corrected key-fact score by group; question count printed on each row |
 | F7 | `turn_ladder` | Score and cached/uncached costs on the same seven v2 questions at every turn cap |
@@ -50,7 +49,7 @@ recall is checked against `FINAL_REPORT.md` §4, since `EVALUATION.md` does not
 print those individual values. Legacy telemetry rungs 30 and 100 are displayed
 as their actual required counts, 27 and 93.
 
-No oracle result is plotted. The oracle test used v1 q01–q37 (37 questions,
+No oracle result is plotted. The oracle test used v1 q01 to q37 (37 questions,
 two passes); final-run figures use v2. F3 and F8 deliberately use separate bars
 because their measures have different denominators. F8 includes the seven
 setups present in the published trace table; absolute turn counts are not

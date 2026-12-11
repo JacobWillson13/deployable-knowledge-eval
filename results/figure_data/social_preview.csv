@@ -1,0 +1,8 @@
+# Source: docs/EVALUATION.md, At a glance and §§5, 7, 8; cited repository CSVs
+metric,value,source
+evaluation_runs,674.0,docs/EVALUATION.md §5; results/runs.csv row count
+hydrogen_score_low_pct,97.0,"docs/EVALUATION.md At a glance, Best configuration found"
+hydrogen_score_high_pct,99.0,"docs/EVALUATION.md At a glance, Best configuration found"
+hydrogen_cost_usd,0.6,"docs/EVALUATION.md At a glance, Best configuration found"
+shipped_reranker_delta_pts,-11.7,docs/EVALUATION.md §7 table; results/partB_summary.csv semantic; results/partC_summary.csv gem_rerank_ettin_f0
+cached_cost_reduction_pct,63.0,"docs/EVALUATION.md At a glance, Agent cost is a software problem"

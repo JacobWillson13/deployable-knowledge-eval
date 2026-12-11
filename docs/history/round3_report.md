@@ -1,4 +1,4 @@
-# Round 3 Evaluation Report — Passages, Agent Cost Controls, and Gemma 4 Fix
+# Round 3 Evaluation Report: Passages, Agent Cost Controls, and Gemma 4 Fix
 
 **Date:** 2026-12-03  
 **Corpus:** about 520 publicly available academic research papers (not redistributed)  
@@ -36,11 +36,11 @@
 
 ### 1.3 Questions Where Larger `k` Lowered Recall (Distraction Check)
 Out of `135` `(arm, question)` trajectories, only `5` showed any drop at larger `k`:
-- **A1 — `q40` (`enumeration`, `rag_hostile`):** `enum_recall` `66.7% (k=5) → 83.3% (k=10) → 66.7% (k=15)` (`k15 < k10`; zero standard questions dropped on A1).
-- **A4 — `q08` (`yes_no`, `rag_native`):** `key_fact_recall` `100.0% (k=5) → 50.0% (k=10) → 50.0% (k=15)` while `in_ctx = 100%` at all three `k` (distraction on secondary checklist fact).
-- **A4 — `q14` (`false_premise`, `robustness`):** `key_fact_recall` `100.0% (k=5) → 100.0% (k=10) → 66.7% (k=15)` while `in_ctx = 100%` (distraction at `k=15`).
-- **A4 — `q42` (`enumeration`, `rag_hostile`):** `enum_recall` `75.0% (k=5) → 75.0% (k=10) → 25.0% (k=15)` (over-filtering amid noisy rank 11–15 passages).
-- **A5 — `q25` (`false_premise`, `robustness`):** `key_fact_recall` `66.7% (k=5) → 100.0% (k=10) → 66.7% (k=15)` while `in_ctx` was `66.7% → 100.0% → 100.0%` (`k15 < k10`; zero questions had `k10 < k5` or `k15 < k5` on A5).
+- **A1: `q40` (`enumeration`, `rag_hostile`):** `enum_recall` `66.7% (k=5) → 83.3% (k=10) → 66.7% (k=15)` (`k15 < k10`; zero standard questions dropped on A1).
+- **A4: `q08` (`yes_no`, `rag_native`):** `key_fact_recall` `100.0% (k=5) → 50.0% (k=10) → 50.0% (k=15)` while `in_ctx = 100%` at all three `k` (distraction on secondary checklist fact).
+- **A4: `q14` (`false_premise`, `robustness`):** `key_fact_recall` `100.0% (k=5) → 100.0% (k=10) → 66.7% (k=15)` while `in_ctx = 100%` (distraction at `k=15`).
+- **A4: `q42` (`enumeration`, `rag_hostile`):** `enum_recall` `75.0% (k=5) → 75.0% (k=10) → 25.0% (k=15)` (over-filtering amid noisy rank 11 to 15 passages).
+- **A5: `q25` (`false_premise`, `robustness`):** `key_fact_recall` `66.7% (k=5) → 100.0% (k=10) → 66.7% (k=15)` while `in_ctx` was `66.7% → 100.0% → 100.0%` (`k15 < k10`; zero questions had `k10 < k5` or `k15 < k5` on A5).
 
 ---
 

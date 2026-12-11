@@ -41,7 +41,7 @@ GROUPS = {
 }
 FINDINGS = {
     "cost_vs_quality": "Hydrogen agent gives the highest scores for about $0.60.",
-    "agent_vs_default": "Agent mode improves scores for every model tested.",
+    "agent_vs_default": "Agent mode adds 14 to 33 points for models that can drive search.",
     "reading_vs_search": "Strong agents retrieve all the evidence; default mode finds under half.",
     "reranker": "The shipped reranker erases Gemini’s embedding advantage.",
     "list_ladder": "Strong agents keep list recall high as the required list grows.",
@@ -262,7 +262,6 @@ def f1(d, t):
         cloud.errorbar(x, y, yerr=[[y-ref.loc[arm,"ci_lo_pct"]], [ref.loc[arm,"ci_hi_pct"]-y]],
                        fmt="o", color=color, mfc=color, capsize=3, elinewidth=1.44, zorder=4)
         leader(cloud, (x, y), pos, LABELS[arm] + f"\n{y:.1f}% · ${x:.2f}", t)
-    leader(cloud, (costs.G5, scores.G5), (.12, 18), "Hydrogen agent\n97 to 99% at about $0.60/question", t)
     foot(fig, "results/runs.csv (corrected); results/figure_data/score_intervals.csv; EVALUATION.md §5", t,
          "Blue = agent · Orange = default · Filled = Vertex · Hollow = local · Local x positions separate overlapping intervals.")
     for arm in LABELS:
@@ -372,7 +371,7 @@ def f5(d, t):
         ax.text(0, 1.07, "Agent mode" if panel==0 else "Default mode", transform=ax.transAxes, fontsize=20, weight="bold")
         if panel == 0: ax.set_ylabel("List recall", labelpad=12)
         for j, arm in enumerate(arms):
-            y = ladder[arm].to_numpy(); color = t["colors"][j]
+            y = ladder[arm].to_numpy(); color = t["colors"][{"G1": 0, "G2": 1, "G9": 2, "D4": 0, "D1": 2}[arm]]
             ln, cells = table_lookup("docs/FINAL_REPORT.md", "## 4. List Ladder (Recall / Precision by Rung)", f"**{arm}**")
             expected = [float(c.split("%", 1)[0]) for c in cells[1:]]
             np.testing.assert_allclose(y, expected, atol=.051, rtol=0)
@@ -501,6 +500,45 @@ def report():
     (ROOT/"figures-report.md").write_text("\n".join(lines))
 
 
+def social_card(d, t):
+    """Dedicated share card; assertions tie its rounded statistics to repo data."""
+    evaluation = (ROOT / "docs/EVALUATION.md").read_text()
+    assert "97 to 99%" in evaluation and "about $0.60" in evaluation and "63%" in evaluation
+    assert "674" in evaluation
+    semantic = pd.read_csv(ROOT / "results/partB_summary.csv")
+    semantic = semantic[(semantic.run == "partB_gemini") & (semantic.method == "semantic")]["hit@5"].iloc[0]
+    shipped = pd.read_csv(ROOT / "results/partC_summary.csv").set_index("run").loc["gem_rerank_ettin_f0", "hit@5"]
+    assert abs((shipped-semantic)*100 - (-11.7)) < .051
+    # EVALUATION §7 prints the same Hit@5 values to three decimals.
+    assert "0.444" in evaluation and "0.327" in evaluation
+    headline_line = next(line for line in evaluation.splitlines() if line.startswith("| Best configuration found"))
+    low, high = map(int, re.search(r"(\d+) to (\d+)%", headline_line).groups())
+    cost = float(re.search(r"about \$(\d+\.\d+)", headline_line)[1])
+    cached_line = next(line for line in evaluation.splitlines() if line.startswith("| Agent cost is a software problem"))
+    savings = int(re.search(r"about (\d+)%", cached_line)[1])
+    n_runs = len(pd.read_csv(ROOT / "results/runs.csv"))
+    card = snapshot("social_preview", [
+        dict(metric="evaluation_runs", value=n_runs, source="docs/EVALUATION.md §5; results/runs.csv row count"),
+        dict(metric="hydrogen_score_low_pct", value=low, source="docs/EVALUATION.md At a glance, Best configuration found"),
+        dict(metric="hydrogen_score_high_pct", value=high, source="docs/EVALUATION.md At a glance, Best configuration found"),
+        dict(metric="hydrogen_cost_usd", value=cost, source="docs/EVALUATION.md At a glance, Best configuration found"),
+        dict(metric="shipped_reranker_delta_pts", value=round((shipped-semantic)*100, 1), source="docs/EVALUATION.md §7 table; results/partB_summary.csv semantic; results/partC_summary.csv gem_rerank_ettin_f0"),
+        dict(metric="cached_cost_reduction_pct", value=savings, source="docs/EVALUATION.md At a glance, Agent cost is a software problem"),
+    ], "docs/EVALUATION.md, At a glance and §§5, 7, 8; cited repository CSVs").set_index("metric").value
+    fig = plt.figure(figsize=(12.8, 6.4), dpi=100, facecolor=t["bg"])
+    fig.text(.055, .88, "What actually moves RAG quality", fontsize=32, weight="bold")
+    fig.text(.055, .76, "674-run evaluation of Deployable Knowledge:\nlocal vs Vertex AI, single-search vs agent", fontsize=20, color=t["secondary"], linespacing=1.5)
+    stats = [(f"{card.hydrogen_score_low_pct:g} to {card.hydrogen_score_high_pct:g}%", f"Hydrogen agent at about\n${card.hydrogen_cost_usd:.2f} per question"),
+             (f"{card.shipped_reranker_delta_pts:g} pts", "Hit@5 lost to the shipped\nreranker (Gemini)"),
+             (f"{card.cached_cost_reduction_pct:g}%", "agent cost cut by fixing\nprompt caching")]
+    for i, (number, label) in enumerate(stats):
+        x = .055 + i*.315
+        fig.text(x, .43, number, fontsize=36, weight="bold", color=t["fg"])
+        fig.text(x, .29, label, fontsize=17, color=t["fg"], linespacing=1.5)
+    fig.text(.055, .08, "Source: docs/EVALUATION.md, final results, search bench and caching fix", fontsize=12, color=t["secondary"])
+    return fig
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--theme",choices=["light","dark","both"],default="both")
@@ -520,14 +558,10 @@ def main():
             svg.write_text("\n".join(line.rstrip() for line in svg.read_text().splitlines())+"\n")
             fig.savefig(OUT/f"{name}-{theme}.png",dpi=100,metadata={"Software":"Repository figure generator"})
             if name=="cost_vs_quality" and theme=="light":
-                # Preserve the whole 1600×900 composition at the requested aspect.
-                # Padding a 1137×640 render avoids cropping or stretching the data.
-                from PIL import Image
-                fig.canvas.draw()
-                im=Image.fromarray(np.asarray(fig.canvas.buffer_rgba())).convert("RGB")
-                im=im.resize((1138,640),Image.Resampling.LANCZOS)
-                preview=Image.new("RGB",(1280,640),t["bg"]);preview.paste(im,(71,0))
-                preview.save(OUT/"social-preview.png")
+                preview = social_card(d, t)
+                preview.savefig(OUT/"social-preview.png", dpi=100,
+                                metadata={"Software": "Repository figure generator"})
+                plt.close(preview)
             plt.close(fig)
             print(f"Rendered {name}-{theme}")
     report()

@@ -7,10 +7,10 @@
 1. **Default mode (`E1` vs `D4`, 2 passes × 33 questions, 0 errors)**: Replacing `ettin-32m` with `rrf (w=2)` + Part B BM25 fix moved mean key-fact score from **`0.6441` → `0.6776`** (paired Δ = **+0.0335 [-0.0126, +0.0796]**), list recall from `0.2870` → `0.3848`, and median wall time from `27.4s` → `21.6s`.
 2. **Agent mode (`E2` vs `G1`, matched 30 non-429 questions)**: Mean key-fact score **`0.9861`** vs matched `G1` **`0.9840`** (full-arm `G1`: `0.9703`; paired Δ = **+0.0021 [-0.0146, +0.0187]** on `n=30`), median wall time **`104.5s`** vs `117.4s`, cost/q **`$0.543`** vs `$0.667`.
 3. **Agent mode + search-type instruction (`E3` vs `G1` & `E2`, 32 non-429 questions)**: Adding the one-sentence search-type guidance shifted `bm25` share dramatically (`E2`: `bm25:198 (66%), hybrid:77 (26%), semantic:26 (9%)` → `E3`: `bm25:148 (55%), hybrid:101 (38%), semantic:20 (7%)`), achieving mean key-fact score **`0.9382`** (paired Δ vs `G1` = **-0.0365 [-0.0801, +0.0000]**; Δ vs `E2` = **-0.0194 [-0.0460, +0.0000]**), with `E3:p1:v2_33` rescored `0.50 → 1.00` under the Step 6 rule (read 391 first chunks and reported the top-author count, matching `G1:p2:v2_33`).
-4. **Reranker parity & diagnosis (Part D.3 + D.4 + Side Checks 1–2)**:
+4. **Reranker parity & diagnosis (Part D.3 + D.4 + Side Checks 1 to 2)**:
    - DK's Ettin CLS head and tokenizer match reference `sentence-transformers` **bit-for-bit**; swapping ONLY `model_quint8_avx2.onnx` → fp32 `onnx/model.onnx` restores median Spearman `0.8411 → 1.000000` and top-5 overlap `0.600 → 1.000`.
-   - Both reference fp32 `ettin-reranker-32m-v1` (`Hit@5=0.2945`) and `ettin-reranker-150m-v1` (`Hit@5=0.2791`) significantly degrade `gemini-embedding-2` vs `rrf_w2.0` (`Hit@5=0.4253`, Δ = **−13.1 to −14.6 pts***). Side Check 1 shows rerankers still surface the right *paper* at `@20` (`DocHit@20=0.903–0.908` vs `0.884`), but promote non-gold chunks above the exact evidence chunk (`DocMRR@20` drops `0.646 → 0.608*`). Side Check 2 confirms `rrf_w2.0` is #1 on verbatim 33 NL queries at `topK=15` (**14/16 ChunkHit@15**, **16/16 DocHit@15**, **0.3536** list Doc Recall@15).
-5. **429 error accounting**: Four runs (`E2:p1:v2_31..33`, `E3:p1:v2_01`) failed twice on a transient Vertex `429 Resource exhausted` burst (00:03–00:17 UTC) and were excluded from primary paired comparisons (matching Step 6's `G3:v2_05` rule; all-33 raw numbers are also reported). Per-question list-price cost estimates appear in Table 1.1; total project spend is omitted.
+   - Both reference fp32 `ettin-reranker-32m-v1` (`Hit@5=0.2945`) and `ettin-reranker-150m-v1` (`Hit@5=0.2791`) significantly degrade `gemini-embedding-2` vs `rrf_w2.0` (`Hit@5=0.4253`, Δ = **−13.1 to −14.6 pts***). Side Check 1 shows rerankers still surface the right *paper* at `@20` (`DocHit@20=0.903 to 0.908` vs `0.884`), but promote non-gold chunks above the exact evidence chunk (`DocMRR@20` drops `0.646 → 0.608*`). Side Check 2 confirms `rrf_w2.0` is #1 on verbatim 33 NL queries at `topK=15` (**14/16 ChunkHit@15**, **16/16 DocHit@15**, **0.3536** list Doc Recall@15).
+5. **429 error accounting**: Four runs (`E2:p1:v2_31..33`, `E3:p1:v2_01`) failed twice on a transient Vertex `429 Resource exhausted` burst (00:03 to 00:17 UTC) and were excluded from primary paired comparisons (matching Step 6's `G3:v2_05` rule; all-33 raw numbers are also reported). Per-question list-price cost estimates appear in Table 1.1; total project spend is omitted.
 
 ## 1. Part E: End-to-End Evaluation (`eval-gemini`, `BEST = rrf, w=2`, Part B BM25 Fix On)
 
@@ -38,7 +38,7 @@ Primary scores exclude API 429 outages (`n_q` shown; cost-cap aborts `G1:p1:v2_3
 
 ### 1.3 Paired Differences Over Questions (95% Bootstrap CIs, 2,000 Resamples, Seed 42)
 
-*Matched-30q efficiency check (`v2_01..v2_30`, controlling for `E2`'s 3 missing 429 runs `v2_31..v2_33`)*: `G1` (`KF=0.9840`, `9.17` turns, `55.6` tools, `$0.541/q`, `117.4s` med wall) vs `E2` (`KF=0.9861`, `8.90` turns, `53.3` tools, `$0.543/q`, `104.5s` med wall — **−11% wall time**, identical cost/quality) vs `E3` (`n=29` excl. `v2_01`: `KF=0.9662`, `9.00` turns, `51.6` tools, `$0.513/q`, `123.3s` med wall). Every regression in `E3` vs `E2` occurred on `v2_02` (`0.83→0.67`), `v2_04` (`1.00→0.67`), and `v2_11` (`1.00→0.94`), indicating that steering away from `bm25` slightly reduced broad enumeration recall on `list_all`.
+*Matched-30q efficiency check (`v2_01..v2_30`, controlling for `E2`'s 3 missing 429 runs `v2_31..v2_33`)*: `G1` (`KF=0.9840`, `9.17` turns, `55.6` tools, `$0.541/q`, `117.4s` med wall) vs `E2` (`KF=0.9861`, `8.90` turns, `53.3` tools, `$0.543/q`, `104.5s` med wall: **−11% wall time**, identical cost/quality) vs `E3` (`n=29` excl. `v2_01`: `KF=0.9662`, `9.00` turns, `51.6` tools, `$0.513/q`, `123.3s` med wall). Every regression in `E3` vs `E2` occurred on `v2_02` (`0.83→0.67`), `v2_04` (`1.00→0.67`), and `v2_11` (`1.00→0.94`), indicating that steering away from `bm25` slightly reduced broad enumeration recall on `list_all`.
 
 | Comparison | Paired `n_q` | Δ Key-Fact Score [95% CI] |
 | --- | ---: | --- |
@@ -61,7 +61,7 @@ Primary scores exclude API 429 outages (`n_q` shown; cost-cap aborts `G1:p1:v2_3
 | `inventory` | 3 | 0.292 | 0.417 | +0.125 | 1.000 | 1.000 | 1.000 | +0.000 | +0.000 |
 | `evolution` | 3 | 0.644 | 0.639 | -0.006 | 1.000 | 1.000 | 1.000 | +0.000 | +0.000 |
 | `claim_check` | 5 | 0.900 | 0.950 | +0.050 | 0.950 | 0.950 | 0.950 | +0.000 | +0.000 |
-| `metadata_oot` | 3 | 0.917 | 0.833 | -0.083 | 0.833 | — | 0.667 | — | -0.167 |
+| `metadata_oot` | 3 | 0.917 | 0.833 | -0.083 | 0.833 | N/A | 0.667 | N/A | -0.167 |
 
 ### 1.5 Per-Question Key-Fact Scores (All 33 Questions)
 
@@ -129,13 +129,13 @@ Primary scores exclude API 429 outages (`n_q` shown; cost-cap aborts `G1:p1:v2_3
 | `rrf_w2.0` | -0.0185 [-0.0674, +0.0297] | -0.0247 [-0.0636, +0.0166] | -0.0021 [-0.0369, +0.0391] | +0.0012 [-0.0344, +0.0395] | -0.0003 [-0.0041, +0.0021] |
 | `rrf_w3.0` | -0.0165 [-0.0646, +0.0285] | -0.0196 [-0.0489, +0.0108] | +0.0041 [-0.0256, +0.0385] | -0.0002 [-0.0299, +0.0300] | -0.0006 [-0.0048, +0.0027] |
 
-## 3. Part D.3: Reranker Diagnosis (`v2_07`, `v2_08`, `v2_09`, `v2_16` — 13 Gold Chunks, 287 Queries)
+## 3. Part D.3: Reranker Diagnosis (`v2_07`, `v2_08`, `v2_09`, `v2_16`: 13 Gold Chunks, 287 Queries)
 
 Both front-matter chunks (5/13) and body/abstract chunks (8/13) are heavily demoted by Ettin-32M (340/401 = 84.8% of semantic top-20 hits demoted) and MS MARCO MiniLM-L6 (335/401 = 83.5% demoted).
 
 | QID | Gold Chunk (loc) | `n_sem≤20` | Sem Med | BM25 Med | Ettin Rank (Score) | MS MARCO Rank (Score) | First 120 Chars |
 | --- | --- | ---: | ---: | ---: | --- | --- | --- |
-| `v2_07` | `chunk_01` (p0 c1) | 14 | 3.0 | — | 43.5 (0.999) | 54.5 (0.004) | `[corpus excerpt redacted]` |
+| `v2_07` | `chunk_01` (p0 c1) | 14 | 3.0 | N/A | 43.5 (0.999) | 54.5 (0.004) | `[corpus excerpt redacted]` |
 | `v2_07` | `chunk_02` (p0 c1) | 11 | 15.0 | 20.5 | 33.0 (0.999) | 28.0 (0.336) | `[corpus excerpt redacted]` |
 | `v2_08` | `chunk_03` (p0 c1) | 41 | 4.0 | 12.0 | 47.0 (1.000) | 16.0 (0.261) | `[corpus excerpt redacted]` |
 | `v2_08` | `chunk_04` (p0 c0) | 43 | 6.0 | 14.5 | 13.0 (1.000) | 6.0 (0.416) | `[corpus excerpt redacted]` |
@@ -153,7 +153,7 @@ Both front-matter chunks (5/13) and body/abstract chunks (8/13) are heavily demo
 
 - **Parity (287 D.3 queries, 18,077 pairs)**: DK Ettin-32M vs reference fp32 `cross-encoder/ettin-reranker-32m-v1`: median Spearman **0.8411** (mean 0.8241, min 0.1917), median top-5 overlap **0.600**.
 - **One-change-at-a-time ablation**:
-  - **(a) fp32 `onnx/model.onnx` only**: **median Spearman = `1.000000`** (mean `0.9998`, min `0.9890`, top-5 overlap **`1.000`**) — **restores exact parity** (`model_quint8_avx2.onnx` quantization on `aarch64` caused the entire drift).
+  - **(a) fp32 `onnx/model.onnx` only**: **median Spearman = `1.000000`** (mean `0.9998`, min `0.9890`, top-5 overlap **`1.000`**): **restores exact parity** (`model_quint8_avx2.onnx` quantization on `aarch64` caused the entire drift).
   - **(b) mean pooling only**: drops Spearman to `0.6377` (Hit@5 `0.1185`); `1_Pooling/config.json` confirms `pooling_mode: cls`, so DK's CLS head in `ettin-head.ts` is faithful.
   - **(c) `max_length=7999` only**: Spearman `0.8337` (unchanged); JS and Python tokenizers produce bit-for-bit identical `input_ids`.
 - **Full 971 gold pairs (`topK=20`, current hybrid union)**:
@@ -161,7 +161,7 @@ Both front-matter chunks (5/13) and body/abstract chunks (8/13) are heavily demo
 | Method | Chunk Hit@5 | Chunk Hit@10 | Chunk Hit@20 | Chunk MRR@20 | Δ Hit@5 vs `rrf_w2.0` [95% CI] | Δ MRR@20 vs `rrf_w2.0` [95% CI] |
 | --- | ---: | ---: | ---: | ---: | --- | --- |
 | `semantic_only` | **0.4439** | **0.5664** | **0.6581** | 0.2744 | `+0.0185 [-0.0297, +0.0674]` | `-0.0012 [-0.0395, +0.0344]` |
-| **`rrf_w2.0`** | 0.4253 | 0.5417 | 0.6560 | **0.2756** | — (ref) | — (ref) |
+| **`rrf_w2.0`** | 0.4253 | 0.5417 | 0.6560 | **0.2756** | N/A (ref) | N/A (ref) |
 | `dk_ettin32m_q8` | 0.3265 | 0.4706 | 0.5922 | 0.2290 | `-0.0989 [-0.1466, -0.0518]*` | `-0.0465 [-0.0776, -0.0076]*` |
 | `ref_ettin32m_fp32` | 0.2945 | 0.4140 | 0.5366 | 0.2038 | `-0.1308 [-0.1939, -0.0696]*` | `-0.0718 [-0.1122, -0.0303]*` |
 | `ref_ettin150m_fp32` | 0.2791 | 0.4027 | 0.5314 | 0.2019 | `-0.1462 [-0.2173, -0.0774]*` | `-0.0737 [-0.1167, -0.0273]*` |
@@ -173,16 +173,16 @@ Counts a hit when **any chunk from a gold chunk's document** appears in the top 
 | Method | DocHit@5 | DocHit@10 | DocHit@20 | DocMRR@20 | Δ DocHit@5 vs `rrf_w2.0` | Δ DocHit@20 vs `rrf_w2.0` | Δ DocMRR@20 vs `rrf_w2.0` |
 | --- | ---: | ---: | ---: | ---: | --- | --- | --- |
 | `semantic_only` | 0.7364 | 0.8054 | 0.8713 | 0.6248 | -0.0144 [-0.0404, +0.0149] | -0.0124 [-0.0348, +0.0022] | -0.0215 [-0.0488, +0.0086] |
-| `rrf_w2.0` | 0.7508 | 0.8229 | 0.8836 | 0.6462 | — (ref) | — (ref) | — (ref) |
+| `rrf_w2.0` | 0.7508 | 0.8229 | 0.8836 | 0.6462 | N/A (ref) | N/A (ref) | N/A (ref) |
 | `dk_ettin32m_q8` | 0.7446 | 0.8311 | 0.9073 | 0.6087 | -0.0062 [-0.0224, +0.0130] | +0.0237 [+0.0045, +0.0428]* | -0.0375 [-0.0595, -0.0116]* |
 | `ref_ettin32m_fp32` | 0.7364 | 0.8270 | 0.9032 | 0.6077 | -0.0144 [-0.0557, +0.0290] | +0.0196 [+0.0011, +0.0391]* | -0.0386 [-0.0790, +0.0004] |
 | `ref_ettin150m_fp32` | 0.7343 | 0.8290 | 0.9083 | 0.6152 | -0.0165 [-0.0590, +0.0301] | +0.0247 [+0.0035, +0.0486]* | -0.0310 [-0.0651, +0.0054] |
 
-**Takeaway**: Rerankers DO find the right paper at `@20` (`DocHit@20` `+2.0–2.5 pts*` over `rrf_w2.0`), confirming they surface *other* (non-gold) chunks from the target paper while demoting the specific evidence chunk (`ChunkHit@5 −10 to −15 pts*`, `DocMRR@20 −3.1 to −3.9 pts`).
+**Takeaway**: Rerankers DO find the right paper at `@20` (`DocHit@20` `+2.0 to 2.5 pts*` over `rrf_w2.0`), confirming they surface *other* (non-gold) chunks from the target paper while demoting the specific evidence chunk (`ChunkHit@5 −10 to −15 pts*`, `DocMRR@20 −3.1 to −3.9 pts`).
 
 ## 6. Free Side Check 2: 33 Verbatim `qset_v2` NL Questions at `topK=15` (Default-Mode Queries)
 
-### 6.1 16 Gold Questions — ChunkHit@15 / DocHit@15
+### 6.1 16 Gold Questions: ChunkHit@15 / DocHit@15
 
 | QID | Category | `semantic` | **`rrf_w2.0`** | `dk_ettin32m` | `ref_32m` | `ref_150m` |
 | --- | --- | :---: | :---: | :---: | :---: | :---: |
@@ -204,7 +204,7 @@ Counts a hit when **any chunk from a gold chunk's document** appears in the top 
 | `v2_30` | `claim_check` | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
 | **TOTAL** | **16 gold** | **12/16 / 14/16** | **14/16 / 16/16** | **13/16 / 16/16** | **11/16 / 15/16** | **12/16 / 16/16** |
 
-### 6.2 6 List Questions — Doc Recall@15
+### 6.2 6 List Questions: Doc Recall@15
 
 | QID | `n_req` | `semantic` | **`rrf_w2.0`** | `dk_ettin32m` | `ref_32m` | `ref_150m` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -220,7 +220,7 @@ Counts a hit when **any chunk from a gold chunk's document** appears in the top 
 
 - **Part D + D.4 + Side Checks 1 & 2**: 100% local (zero cloud API calls).
 - **Failures & rescoring**:
-  - Vertex `429 Resource exhausted` burst (00:03–00:17 UTC) hit `E2:p1:v2_31..33` and `E3:p1:v2_01..33` on initial run; single paced (`conc=1`) retry recovered `32/33` of `E3`, leaving 4 double-429 runs (`E2:p1:v2_31`, `E2:p1:v2_32`, `E2:p1:v2_33`, `E3:p1:v2_01`) excluded from primary paired comparisons (and reported in `All-33 Score`).
+  - Vertex `429 Resource exhausted` burst (00:03 to 00:17 UTC) hit `E2:p1:v2_31..33` and `E3:p1:v2_01..33` on initial run; single paced (`conc=1`) retry recovered `32/33` of `E3`, leaving 4 double-429 runs (`E2:p1:v2_31`, `E2:p1:v2_32`, `E2:p1:v2_33`, `E3:p1:v2_01`) excluded from primary paired comparisons (and reported in `All-33 Score`).
   - `E3:p1:v2_32` hit the $5.00 per-question cost guard (`cost_cap_aborted`, `$5.32`, 12 turns), mirroring Step 6 `G1:p1:v2_32` (`$5.49`, 21 turns).
   - `E3:p1:v2_33` read 391 first chunks and reported the top-author count, graded `0.50` by the automated judge and rescored to `1.00` under the exact Step 6 `v2_33` rule (same as `G1:p2:v2_33`).
 - **Patches** (`patches/`):

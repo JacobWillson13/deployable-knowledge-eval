@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-03  
 **Corpus:** about 520 publicly available academic research papers (not redistributed)  
-**Scope:** Initial `qset_v2` pilot (`P1`–`P4`) on stock DK `v1.1.1` + initial Vertex/CUDA/usage patches before the prompt-caching, context-window, and server-side abort fixes. All dollar figures are per-question list-price estimates in USD; total run spend and budget caps are omitted.
+**Scope:** Initial `qset_v2` pilot (`P1` to `P4`) on stock DK `v1.1.1` + initial Vertex/CUDA/usage patches before the prompt-caching, context-window, and server-side abort fixes. All dollar figures are per-question list-price estimates in USD; total run spend and budget caps are omitted.
 
 ---
 
@@ -10,7 +10,7 @@
 
 All evaluation harness extensions and grading unit tests (**11/11 PASS**) completed cleanly. During Pilot 1, **8 `P1` (Gemma 4 26B default) runs**, **2 `P2` (`gemini-4-neon` agent) runs** (`v2_01`, `v2_03`), **1 `P3` (`gemini-4-hydrogen` agent) run** (`v2_31`), and **1 `P4` (`gemini-3.5-flash` agent) run** (`v2_31`) completed and were graded (**12 completed runs**; 3 additional in-flight `P2` runs were halted early under a user-configured safety cap).
 
-Pilot 1 caught **three compounding DK server-side defects** (which pushed a single `gemini-4-neon` question to **$7.28–$10.61** at list prices) and **three v2 grader matching edge cases** before launching the full 33-question evaluation:
+Pilot 1 caught **three compounding DK server-side defects** (which pushed a single `gemini-4-neon` question to **$7.28 to $10.61** at list prices) and **three v2 grader matching edge cases** before launching the full 33-question evaluation:
 
 1. **Vertex implicit prompt caching hit 0 of 70 turns across all three Vertex models** (`cachedTokens = null/0`), because DK's `agent/runner.ts` mutated `systemInstruction` on every turn via `withSystemNote(transcript, turnBudgetNote(...))` (`Used so far: 0, 1, 2...`), invalidating the prefix cache on every turn.
 2. **Vertex context window was hardcoded at `1,000,000` tokens** (`context-limits.ts`), ignoring environment overrides so transcripts grew to **332,507 tokens** (`P2:v2_03`, turn 11) and **405,463 tokens** (cancelled `P2:v2_05`, turn 15) with zero compaction.
@@ -62,18 +62,18 @@ Pilot 1 caught **three compounding DK server-side defects** (which pushed a sing
 
 | qid | Category | Arm | Status | KF | Ext. Rec | Cit. Rec | Prec | MN | Inv | Time (s) | Turns (tool) | Tools (`S/R/C/O`) | Tokens (`in / cach / out / th`) | Cost/Q (list) |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: |
-| `v2_01` | `list_all` (r5) | `P1` | ok | 66.7% | 40.0% | 80.0% | 100.0% | 0 | 0 | 107.0 | 1 (0) | 1/0/0/0 | `4,637 / — / 170 / 3,922` | \$0.0000 |
-| `v2_01` | `list_all` (r5) | `P2` | ok | 100.0% | 80.0%\* | 100.0% | 100.0% | 0 | 1\* | 504.6 | 11 (10) | 71/13/3/0 | `3,343,894 / — / 4,956 / 33,573` | \$10.6096 |
-| `v2_03` | `list_all` (r30) | `P1` | ok | 50.0% | 14.8% | 48.1% | 100.0% | 0 | 0 | 188.6 | 2 (0) | 1/0/0/0 | `9,158 / — / 244 / 7,941` | \$0.0000 |
-| `v2_03` | `list_all` (r30) | `P2` | ok | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 0 | 435.0 | 11 (10) | 16/54/3/0 | `2,243,364 / — / 8,164 / 28,575` | \$7.2812 |
-| `v2_05` | `list_all` (r100) | `P1` | ok | 0.0% | 1.1%\* | 5.4% | 100.0% | 0 | 2\* | 63.4 | 1 (0) | 1/0/0/0 | `4,472 / — / 509 / 2,102` | \$0.0000 |
-| `v2_09` | `expertise` | `P1` | ok | 25.0% | 75.0% | 100.0% | 100.0% | 0 | 1 | 60.9 | 1 (0) | 1/0/0/0 | `5,440 / — / 881 / 1,648` | \$0.0000 |
-| `v2_17` | `numeric_compare` | `P1` | ok | 40.0% | 66.7% | 66.7% | 100.0% | 0 | 0 | 49.4 | 1 (0) | 1/0/0/0 | `5,075 / — / 399 / 1,649` | \$0.0000 |
-| `v2_20` | `inventory` | `P1` | ok† | 0.0% | 0.0% | 0.0% | — | 0 | 0 | 279.0 | 3 (0) | 1/0/0/0 | `13,982 / — / 0 / 12,279` | \$0.0000 |
-| `v2_26` | `claim_check` | `P1` | ok | 25.0% | 57.1% | 85.7% | 100.0% | 0 | 5\* | 57.8 | 1 (0) | 1/0/0/0 | `5,298 / — / 669 / 1,677` | \$0.0000 |
-| `v2_31` | `metadata_oot` | `P1` | ok | 100.0% | — | — | — | — | — | 27.9 | 1 (0) | 1/0/0/0 | `4,900 / — / 28 / 1,052` | \$0.0000 |
-| `v2_31` | `metadata_oot` | `P3` | ok | 100.0% | — | — | — | — | — | 41.6 | 5 (4) | 8/0/3/0 | `403,078 / — / 605 / 1,279` | \$0.6187 |
-| `v2_31` | `metadata_oot` | `P4` | ok | 0.0% | — | — | — | — | — | 81.1 | 15 (14) | 10/0/4/0 | `1,095,626 / — / 962 / 8,315` | \$1.7269 |
+| `v2_01` | `list_all` (r5) | `P1` | ok | 66.7% | 40.0% | 80.0% | 100.0% | 0 | 0 | 107.0 | 1 (0) | 1/0/0/0 | `4,637 / N/A / 170 / 3,922` | \$0.0000 |
+| `v2_01` | `list_all` (r5) | `P2` | ok | 100.0% | 80.0%\* | 100.0% | 100.0% | 0 | 1\* | 504.6 | 11 (10) | 71/13/3/0 | `3,343,894 / N/A / 4,956 / 33,573` | \$10.6096 |
+| `v2_03` | `list_all` (r30) | `P1` | ok | 50.0% | 14.8% | 48.1% | 100.0% | 0 | 0 | 188.6 | 2 (0) | 1/0/0/0 | `9,158 / N/A / 244 / 7,941` | \$0.0000 |
+| `v2_03` | `list_all` (r30) | `P2` | ok | 100.0% | 100.0% | 100.0% | 100.0% | 0 | 0 | 435.0 | 11 (10) | 16/54/3/0 | `2,243,364 / N/A / 8,164 / 28,575` | \$7.2812 |
+| `v2_05` | `list_all` (r100) | `P1` | ok | 0.0% | 1.1%\* | 5.4% | 100.0% | 0 | 2\* | 63.4 | 1 (0) | 1/0/0/0 | `4,472 / N/A / 509 / 2,102` | \$0.0000 |
+| `v2_09` | `expertise` | `P1` | ok | 25.0% | 75.0% | 100.0% | 100.0% | 0 | 1 | 60.9 | 1 (0) | 1/0/0/0 | `5,440 / N/A / 881 / 1,648` | \$0.0000 |
+| `v2_17` | `numeric_compare` | `P1` | ok | 40.0% | 66.7% | 66.7% | 100.0% | 0 | 0 | 49.4 | 1 (0) | 1/0/0/0 | `5,075 / N/A / 399 / 1,649` | \$0.0000 |
+| `v2_20` | `inventory` | `P1` | ok† | 0.0% | 0.0% | 0.0% | N/A | 0 | 0 | 279.0 | 3 (0) | 1/0/0/0 | `13,982 / N/A / 0 / 12,279` | \$0.0000 |
+| `v2_26` | `claim_check` | `P1` | ok | 25.0% | 57.1% | 85.7% | 100.0% | 0 | 5\* | 57.8 | 1 (0) | 1/0/0/0 | `5,298 / N/A / 669 / 1,677` | \$0.0000 |
+| `v2_31` | `metadata_oot` | `P1` | ok | 100.0% | N/A | N/A | N/A | N/A | N/A | 27.9 | 1 (0) | 1/0/0/0 | `4,900 / N/A / 28 / 1,052` | \$0.0000 |
+| `v2_31` | `metadata_oot` | `P3` | ok | 100.0% | N/A | N/A | N/A | N/A | N/A | 41.6 | 5 (4) | 8/0/3/0 | `403,078 / N/A / 605 / 1,279` | \$0.6187 |
+| `v2_31` | `metadata_oot` | `P4` | ok | 0.0% | N/A | N/A | N/A | N/A | N/A | 81.1 | 15 (14) | 10/0/4/0 | `1,095,626 / N/A / 962 / 8,315` | \$1.7269 |
 
 *\*See Section 5 (Grader Sanity Check): `P2:v2_01` true recall was 100.0% with 0 invented (preprint vs published title alias); `P1:v2_05` true recall was 0.0% with 3 invented (short bibliography fragment falsely matched a long corpus title).*  
 *†`P1:v2_20`: Gemma with `reasoning_budget=-1` (unlimited) spent all 4,096 output tokens per turn thinking across 3 empty-answer retry turns (`out=0, th=12,279`), producing an empty final answer.*  
@@ -87,8 +87,8 @@ Pilot 1 caught **three compounding DK server-side defects** (which pushed a sing
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `P1` | `gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf` | 8 / 8 | 38.3% | 36.4% | 55.1% | 100.0% | 0 | 8 | 62.1 | 215.7 | 1.0 | \$0.0000 | 0 | 0 |
 | `P2` | `gemini-4-neon` | 2 / 8\* | 100.0% | 90.0% (100%\*) | 100.0% | 100.0% | 0 | 1 (0\*) | 469.8 | 497.6 | 11.0 | \$8.9454 | 0 | 0 |
-| `P3` | `gemini-4-hydrogen` | 1 / 8 | 100.0% | — | — | — | 0 | 0 | 41.6 | 41.6 | 5.0 | \$0.6187 | 0 | 0 |
-| `P4` | `gemini-3.5-flash` | 1 / 8 | 0.0% | — | — | — | 0 | 0 | 81.1 | 81.1 | 15.0 | \$1.7269 | 0 | 0 |
+| `P3` | `gemini-4-hydrogen` | 1 / 8 | 100.0% | N/A | N/A | N/A | 0 | 0 | 41.6 | 41.6 | 5.0 | \$0.6187 | 0 | 0 |
+| `P4` | `gemini-3.5-flash` | 1 / 8 | 0.0% | N/A | N/A | N/A | 0 | 0 | 81.1 | 81.1 | 15.0 | \$1.7269 | 0 | 0 |
 
 *\*Three additional `P2` tasks (`v2_05`, `v2_09`, `v2_17`) were cancelled in flight under the pilot safety cap.*
 
