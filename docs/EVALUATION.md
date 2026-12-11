@@ -227,11 +227,23 @@ Mean key-fact score with 95% bootstrap CI, after the post-run corrections listed
 
 \*G3's list recall counts a Vertex 429 quota failure as zero.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/cost_vs_quality-dark.svg">
+  <img alt="Cached cost per question versus corrected key-fact score with 95% confidence intervals for 14 setups; Hydrogen agent scores 97 to 99 percent at about $0.60 per question." src="figures/cost_vs_quality-light.svg">
+</picture>
+
+
 **Post-run corrections.** (1) One metadata question assumed "which author appears most often" could not be answered from the text. Several agent runs read the first passage of every document and counted correctly, so those runs were rescored to full credit. (2) One Neon run that failed on a Vertex 429 quota error was excluded rather than scored zero. (3) The coding agent's summary claimed zero invented papers across all setups; that held only for the list questions. Papers absent from the corpus appeared in default-mode and small-model setups, never in the Vertex agent setups.
 
 ### Paired comparisons
 
 - **Agent vs default, same model:** Hydrogen +32.6 [+21.7, +43.7]; Gemini 3.8 Flash +30.9 [+18.0, +43.1]; Gemma 26B +13.8 [+4.5, +23.4].
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/agent_vs_default-dark.svg">
+  <img alt="Agent versus default key-fact scores on the same 33 questions per model: Hydrogen 64.4 to 97.0 percent, Gemini 3.8 Flash 61.3 to 92.2 percent, Gemma 26B 49.0 to 62.8 percent." src="figures/agent_vs_default-light.svg">
+</picture>
+
 - **Embeddings in agent mode:** Gemini minus Nomic -2.2 [-5.6, 0.0]. The agent searches repeatedly, so embedding quality stops mattering.
 - **Models in agent mode:** Hydrogen vs 3.8 Flash +4.8 [+1.3, +9.1]; vs Neon +2.1 [-3.6, +9.9]; vs 3.5 Flash +18.6 [+10.7, +27.3].
 - **Local context window:** Gemma 26B agent at 131k vs 32k, +7.4 [+1.7, +13.7].
@@ -253,6 +265,12 @@ Mean key-fact score with 95% bootstrap CI, after the post-run corrections listed
 | Synthesis | 43% | 44% | 56% | 100% | 95% | 57% |
 | Inventory | 8% | 29% | 31% | 100% | 100% | 58% |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/group_heatmap-dark.svg">
+  <img alt="Key-fact score by question group for six setups. Vertex agents have the highest score, including ties, in every group except metadata; Hydrogen default leads metadata at 92 percent." src="figures/group_heatmap-light.svg">
+</picture>
+
+
 Default-mode Hydrogen comes within 5 points of agent mode on claim checks and beats it on metadata questions, at about a tenth of the cost. That supports routing by question type rather than always using agent mode.
 
 ### Turn ladder (Hydrogen, 7 list and inventory questions)
@@ -263,7 +281,19 @@ Default-mode Hydrogen comes within 5 points of agent mode on claim checks and be
 | 20 | 96.7% | 99.9% | $0.79 / $3.41 | 219 s |
 | 40 | 92.9% | 100% | $1.31 / $4.46 | 228 s |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/turn_ladder-dark.svg">
+  <img alt="Hydrogen on the same seven questions: turn caps 6, 20 and 40 score 97.6, 96.7 and 92.9 percent; cached cost rises from $0.73 to $1.31 and uncached cost from $1.32 to $4.46." src="figures/turn_ladder-light.svg">
+</picture>
+
+
 More turns did not help. Hydrogen issues searches in parallel, so 6 turns covered even the 93-paper list.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/list_ladder-dark.svg">
+  <img alt="List recall for agent and default setups at required sizes 5, 20, 27, 60 and 93. At size 93, Hydrogen agent recalls 98.9 percent, Gemini 3.8 Flash agent 93.5 percent, Gemma 26B agent with 131k context 18.3 percent." src="figures/list_ladder-light.svg">
+</picture>
+
 
 ### Failure modes
 
@@ -290,6 +320,12 @@ The strong agents won by orchestrating search, not by reading better. The analys
 | G9 Gemma 26B, 131k | 6.1 | 5.1 | 2.7 | 1.5 | 0% | 39% |
 | G7 Gemma 4B | 2.9 | 1.9 | 1.2 | 0.2 | 0% | 19% |
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/agent_behavior-dark.svg">
+  <img alt="Share of agent turns with two or more tool calls, across all final-run agent turns: Hydrogen 96 percent, Neon 95 percent, Gemini 3.8 Flash 45 percent, Gemini 3.5 Flash 20 percent, Gemma setups zero percent." src="figures/agent_behavior-light.svg">
+</picture>
+
+
 Share of gold key facts whose evidence passage the setup retrieved (16 questions with passage-level keys):
 
 | Setup | Evidence retrieved |
@@ -302,6 +338,12 @@ Share of gold key facts whose evidence passage the setup retrieved (16 questions
 | G6 / G9 Gemma 26B agent | 57.5% |
 | D4 / D5 default, Gemini embeddings | 45% |
 | D1 to D3 default, Nomic embeddings | 37.5% |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/reading_vs_search-dark.svg">
+  <img alt="Evidence retrieval on the same 16 gold-evidence questions, one bar per published row: Hydrogen agent 100 or 95 percent, Neon 92.5 percent, Gemini 3.8 Flash 85 percent, Gemini 3.5 Flash 80 percent, pooled Gemma 26B agent 57.5 percent, grouped default setups 45 or 37.5 percent." src="figures/reading_vs_search-light.svg">
+</picture>
+
 
 - **Parallel calls are the structural advantage.** Hydrogen made 2 or more calls in 96% of turns (median 6, up to 50). No Gemma run of any size ever made two calls in one turn.
 - **Every G1, G3 and G5 run that fell short had already retrieved all the evidence.** Default and small-model runs mostly fell short with evidence missing.
@@ -330,6 +372,12 @@ The bench replayed 2,668 unique agent queries from the final run through DK's se
 | Nomic, semantic only | 0.265 | 0.493 | 0.172 | |
 | Nomic, current hybrid (Ettin) | 0.327 | 0.577 | 0.231 | 1,442 ms |
 | Nomic, RRF, no reranker | 0.287 | 0.574 | 0.190 | 39 ms |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/reranker-dark.svg">
+  <img alt="Hit at 5 for semantic search, shipped reranker and RRF: Gemini 44.39, 32.65 and 41.50 percent; Nomic 26.47, 32.65 and 28.73 percent. Reranker and RRF bars include median latency." src="figures/reranker-light.svg">
+</picture>
+
 
 - **The reranker erases Gemini's advantage.** Semantic only, Gemini beats Nomic by 17.9 pts at Hit@5. After the reranker, both score 0.327.
 - **RRF restores it:** +8.9 pts Hit@5 over Gemini's current hybrid [+4.2, +13.9], about 6.7x faster.

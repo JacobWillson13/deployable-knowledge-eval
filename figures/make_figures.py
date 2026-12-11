@@ -45,7 +45,7 @@ FINDINGS = {
     "reading_vs_search": "Strong agents retrieve all the evidence; default mode finds under half.",
     "reranker": "The shipped reranker erases Gemini’s embedding advantage.",
     "list_ladder": "Strong agents keep list recall high as the required list grows.",
-    "group_heatmap": "Agent mode improves coverage across question groups.",
+    "group_heatmap": "Vertex agents win every question group except metadata.",
     "turn_ladder": "More than six turns raises cost without improving scores.",
     "agent_behavior": "Strong agents make multiple tool calls in most turns.",
 }
@@ -298,23 +298,24 @@ def f2(d, t):
 def f3(d, t):
     evidence = d[6]
     fig = canvas("reading_vs_search", "Gold-fact evidence retrieved · denominator: 16 gold-evidence questions from the final qset_v2 run", t)
-    ax = axes(fig, [.35, .20, .55, .58], t, "x")
-    expanded = []
-    for row in evidence.itertuples():
-        arms = {"G6": ["G6", "G9"], "D4": ["D4", "D5"], "D1": ["D1", "D2", "D3"]}.get(row.setup, [row.setup])
-        expanded.extend((arm, row) for arm in arms)
-    labels = [LABELS[arm] for arm, _ in expanded]
-    for i, (arm, row) in enumerate(expanded):
+    ax = axes(fig, [.49, .20, .42, .58], t, "x")
+    labels = ["Hydrogen agent · Gemini", "Hydrogen agent · Nomic", "Neon agent",
+              "Gemini 3.8 Flash agent", "Gemini 3.5 Flash agent",
+              "Gemma 26B agent (32k and 131k, pooled)",
+              "Default mode, Gemini embeddings (Hydrogen, 3.8 Flash)",
+              "Default mode, Nomic embeddings (Gemma 26B, 4B, 2B)"]
+    assert len(evidence) == len(labels)
+    for i, (row, label) in enumerate(zip(evidence.itertuples(), labels)):
         y = len(labels)-1-i
-        color = t["colors"][0 if arm.startswith("G") else 1]
+        color = t["colors"][0 if row.setup.startswith("G") else 1]
         ax.barh(y, row.evidence_pct, height=.22, color=color)
         ax.text(row.evidence_pct+1.6, y, f"{row.evidence_pct:g}%", va="center", fontsize=17)
-        record("F3", LABELS[arm], f"evidence={row.evidence_pct}%; n={row.n_questions} questions", row.source)
-    ax.set_yticks(range(len(labels)), labels[::-1]); ax.set_ylim(-.65, len(labels)-.35)
+        record("F3", label, f"evidence={row.evidence_pct}%; n={row.n_questions} questions", row.source)
+    ax.set_yticks(range(len(labels)), labels[::-1]); ax.tick_params(axis="y", labelsize=14); ax.set_ylim(-.65, len(labels)-.35)
     ax.set_xlim(0, 110); ax.set_xticks([0, 25, 50, 75, 100]); percent(ax, "x")
     ax.set_xlabel("Share of gold key facts with evidence retrieved", labelpad=16)
     foot(fig, "results/figure_data/evidence_retrieved.csv ← EVALUATION.md §6, evidence-retrieved table", t,
-         "One bar per setup; shared percentages are expanded from the published grouped rows. All bars use the same 16 questions.")
+         "One bar per published row, preserving pooled setups. All bars use the same 16 gold-evidence questions.")
     return fig
 
 
@@ -391,6 +392,12 @@ def f6(d, t):
     perq = runs.groupby(["setup", "category", "question_id"]).score.mean()
     data = perq.groupby(["category", "setup"]).mean().unstack("setup").loc[list(GROUPS), arms] * 100
     counts = runs.groupby("category").question_id.nunique()
+    # Confirm the finding for the six setups shown, before creating the figure.
+    for group, values in data.iterrows():
+        vertex_agent = values[["G1", "G2"]].max()
+        other_setup = values[["D1", "D4", "D5", "G9"]].max()
+        assert (vertex_agent >= other_setup - 1e-6) if group != "metadata_oot" else (vertex_agent < other_setup)
+
     for key, label in GROUPS.items():
         ln, cells = table_lookup("docs/EVALUATION.md", "### Score by question group", label)
         expected = np.array([float(x.strip("%")) for x in cells[1:]])
